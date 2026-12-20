@@ -50,7 +50,8 @@ service cloud.firestore {
       allow list: if false;
       allow create: if tripId.size() >= 16 && validTrip(request.resource.data);
       allow update: if validTrip(request.resource.data);
-      allow delete: if false;
+      // 링크를 아는 사람만 접근 가능한 구조라, 일정과 마찬가지로 여행 자체도 지울 수 있음 (홈 화면 우클릭 → 완전 삭제)
+      allow delete: if true;
 
       match /items/{itemId} {
         allow read: if true;

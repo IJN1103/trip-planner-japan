@@ -79,6 +79,7 @@ function rememberTrip(id, trip) {
   list.unshift({ id, title: trip.title, startDate: trip.startDate, endDate: trip.endDate });
   localStorage.setItem('tp.recent', JSON.stringify(list.slice(0, 20)));
 }
+function hiddenFeatured() { try { return JSON.parse(localStorage.getItem('tp.hiddenFeatured') || '[]'); } catch { return []; } }
 function forgetTrip(id) {
   localStorage.setItem('tp.recent', JSON.stringify(recentTrips().filter((t) => t.id !== id)));
 }
@@ -220,8 +221,9 @@ function route() {
   if (!DB.configured) return renderSetupNeeded();
   if (m) return renderTrip(m[1]);
   // 사이트에 들어오면 우리 여행(도쿄)을 바로 보여줌. 여행 목록은 #/home
-  if (location.hash !== '#/home' && FEATURED.length) {
-    location.replace(`#/t/${FEATURED[0].id}`);
+  const shown = FEATURED.filter((f) => !hiddenFeatured().includes(f.id));
+  if (location.hash !== '#/home' && shown.length) {
+    location.replace(`#/t/${shown[0].id}`);
     return;
   }
   renderHome();
@@ -242,16 +244,19 @@ const FEATURED = __FEATURED_TRIPS__; // vite.config.js 에서 seed/*.json 의 id
 function renderHome() {
   document.title = '여행 계획';
   const today = fmtDay(new Date());
+  const hidden = hiddenFeatured();
+  const featured = FEATURED.filter((f) => !hidden.includes(f.id));
   const recent = recentTrips().filter((t) => !FEATURED.some((f) => f.id === t.id));
   $('#app').innerHTML = `<div class="home">
     <div class="hero"><div class="logo">🧳</div><h1>함께 짜는 여행 계획</h1>
       <p class="muted">링크 하나로 친구들과 실시간으로 일정을 짜요.</p></div>
-    ${FEATURED.length ? `<section class="card-list featured"><h2>✈️ 우리 여행</h2>${FEATURED.map((t) => `
-      <a class="trip-link" href="#/t/${esc(t.id)}"><div><b>${esc(t.title)}</b>
+    ${featured.length ? `<section class="card-list featured"><h2>✈️ 우리 여행</h2>${featured.map((t) => `
+      <a class="trip-link" href="#/t/${esc(t.id)}" data-ctx="trip:${esc(t.id)}:featured"><div><b>${esc(t.title)}</b>
       <span class="muted">${esc(t.startDate)} ~ ${esc(t.endDate)}</span></div><span>›</span></a>`).join('')}</section>` : ''}
     ${recent.length ? `<section class="card-list"><h2>최근 여행</h2>${recent.map((t) => `
-      <a class="trip-link" href="#/t/${esc(t.id)}"><div><b>${esc(t.title)}</b>
+      <a class="trip-link" href="#/t/${esc(t.id)}" data-ctx="trip:${esc(t.id)}:recent"><div><b>${esc(t.title)}</b>
       <span class="muted">${esc(t.startDate)} ~ ${esc(t.endDate)}</span></div><span>›</span></a>`).join('')}</section>` : ''}
+    ${featured.length || recent.length ? `<p class="muted small center">여행을 ${wideScreen() ? '오른쪽 클릭' : '길게 누르면'} 목록에서 지우거나 삭제할 수 있어요.</p>` : ''}
     <section class="card-list"><h2>새 여행 만들기</h2>
       <form class="form" id="new-trip">
         <label>여행 이름<input name="title" maxlength="60" placeholder="예: 오사카 4박 5일" required></label>
@@ -266,7 +271,10 @@ function renderHome() {
       <form class="form" id="join"><input name="link" placeholder="받은 링크를 붙여넣기" required>
       <button class="btn block">참여하기</button></form>
     </section>
+    ${hidden.length ? `<p class="center"><button class="link" id="unhide">숨긴 여행 ${hidden.length}개 다시 보기</button></p>` : ''}
   </div>`;
+  const uh = $('#unhide');
+  if (uh) uh.onclick = () => { localStorage.removeItem('tp.hiddenFeatured'); renderHome(); toast('숨긴 여행을 다시 보여줘요'); };
   const f = $('#new-trip');
   f.start.onchange = () => { if (f.end.value < f.start.value) f.end.value = f.start.value; };
   f.onsubmit = async (e) => {
@@ -1284,7 +1292,49 @@ function moveItemDay(id) {
   });
 }
 
+function tripInfo(id) { return FEATURED.find((t) => t.id === id) || recentTrips().find((t) => t.id === id) || { id, title: '여행' }; }
+async function deleteTripFully(id) {
+  const t = tripInfo(id);
+  const ok = await confirmSheet(`<b>'${esc(t.title)}'</b> 여행을 <b>완전히 삭제</b>할까요?<br><small class="muted">일정·메모·쇼핑 목록이 모든 사람에게서 사라지고 되돌릴 수 없어요.</small>`, '완전 삭제', true);
+  if (!ok) return;
+  toast('삭제하는 중…', { ms: 1500 });
+  try {
+    await DB.deleteTrip(id);
+    forgetTrip(id);
+    toast(`'${esc(t.title)}' 여행을 삭제했어요`);
+  } catch (err) {
+    console.error(err);
+    toast(/permission/i.test(err.message) ? '삭제 권한이 아직 없어요. 새 버전이 배포된 뒤 다시 해주세요. 목록에서만 지울게요.' : '삭제하지 못했어요. 목록에서만 지울게요.');
+    forgetTrip(id);
+  }
+  if (location.hash === '#/home' || !location.hash.startsWith('#/t/')) renderHome();
+}
+
 function ctxActions(kind, a, b) {
+  if (kind === 'trip') {
+    const t = tripInfo(a);
+    const link = `${location.origin}${location.pathname}#/t/${a}`;
+    const list = [
+      ['↗️', '열기', () => { location.hash = `#/t/${a}`; }],
+      ['🔗', '공유 링크 복사', () => navigator.clipboard?.writeText(link).then(() => toast('링크를 복사했어요'), () => toast('복사하지 못했어요'))],
+    ];
+    if (b === 'featured') {
+      list.push(['🙈', '홈에서 숨기기', () => {
+        localStorage.setItem('tp.hiddenFeatured', JSON.stringify([...new Set([...hiddenFeatured(), a])]));
+        renderHome();
+        toast(`'${esc(t.title)}'을(를) 숨겼어요 (사이트 접속 시 바로 열리지도 않아요)`, { action: '되돌리기', onAction: () => { localStorage.setItem('tp.hiddenFeatured', JSON.stringify(hiddenFeatured().filter((x) => x !== a))); renderHome(); } });
+      }]);
+    } else {
+      list.push(['🧹', '최근 목록에서 지우기', () => {
+        const backup = recentTrips();
+        forgetTrip(a);
+        renderHome();
+        toast(`'${esc(t.title)}'을(를) 목록에서 지웠어요`, { action: '되돌리기', onAction: () => { localStorage.setItem('tp.recent', JSON.stringify(backup)); renderHome(); } });
+      }]);
+      list.push(['🗑', '여행 완전 삭제 (모두에게서)', () => deleteTripFully(a), 'danger']);
+    }
+    return { title: t.title, list };
+  }
   if (kind === 'item') {
     const it = S.items.get(a);
     if (!it) return null;
@@ -1366,7 +1416,9 @@ function setupContextMenu() {
   document.addEventListener('contextmenu', (e) => {
     if (ctxEl?.contains(e.target)) { e.preventDefault(); return; }
     const t = e.target.closest('[data-ctx]');
-    if (!t || e.target.closest('input, textarea, a[href]')) return;
+    if (!t || e.target.closest('input, textarea, select')) return;
+    const link = e.target.closest('a[href]');
+    if (link && link !== t && t.contains(link)) return; // 블록 안의 링크는 브라우저 기본 메뉴
     e.preventDefault();
     if (Date.now() - ctxOpenedAt < 600) return; // 길게 누르기로 이미 열림
     showCtx(t.dataset.ctx, e.clientX, e.clientY);
@@ -2184,5 +2236,49 @@ window.addEventListener('resize', debounce(() => {
   applyLayout();
   if (before !== isDesktop() || frameBefore !== document.documentElement.classList.contains('frame')) route();
 }, 300));
+
+// ------------------------------------------------------------------
+// 새 버전 알림: 배포되면 열려 있는 사이트에 "새로고침" 안내를 띄움
+// ------------------------------------------------------------------
+const BUILD_ID = __BUILD_ID__;
+let updateShownFor = null;
+function cleanVersionParam() {
+  // 새로고침할 때 붙인 ?v=… 는 주소창에서 지워서 공유 링크를 깔끔하게
+  if (new URLSearchParams(location.search).has('v')) history.replaceState(history.state, '', location.pathname + location.hash);
+}
+function showUpdateBanner(id) {
+  if (updateShownFor === id || $('#update-bar')) return;
+  updateShownFor = id;
+  const bar = document.createElement('div');
+  bar.id = 'update-bar';
+  bar.className = 'update-bar';
+  bar.setAttribute('role', 'status');
+  bar.innerHTML = `<span>🔄 사이트가 업데이트됐어요! 새로고침하면 새 기능을 쓸 수 있어요.</span>
+    <button class="btn small primary" id="update-go">새로고침</button><button class="update-x" aria-label="나중에">✕</button>`;
+  document.body.appendChild(bar);
+  requestAnimationFrame(() => bar.classList.add('show'));
+  $('#update-go').onclick = () => {
+    if (sheets.length && !window.confirm('작성 중인 내용이 있으면 사라질 수 있어요. 새로고침할까요?')) return;
+    location.replace(`${location.pathname}?v=${encodeURIComponent(id)}${location.hash}`); // 주소를 바꿔서 캐시된 옛 화면이 아닌 새 화면을 받음
+  };
+  $('.update-x', bar).onclick = () => { bar.classList.remove('show'); setTimeout(() => bar.remove(), 300); };
+}
+async function checkForUpdate() {
+  if (import.meta.env.DEV || document.hidden || !navigator.onLine) return;
+  try {
+    const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const { id } = await res.json();
+    if (id && id !== BUILD_ID) showUpdateBanner(id);
+  } catch { /* 오프라인 등은 다음에 다시 확인 */ }
+}
+function setupUpdateCheck() {
+  cleanVersionParam();
+  setInterval(checkForUpdate, 3 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); });
+  window.addEventListener('online', checkForUpdate);
+  setTimeout(checkForUpdate, 15000);
+}
+setupUpdateCheck();
 
 route();

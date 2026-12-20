@@ -483,3 +483,14 @@ html.desk .pcard { right: auto; width: 390px; }
 .ie-row.top .ie-day { flex: 1; max-width: none; min-width: 0; }
 html:not(.desk) .trip.free.view-map .fab { display: none; }
 .card.ie:active { transform: none; }
+
+/* ---------- 새 버전 알림 ---------- */
+.update-bar {
+  position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 10px); z-index: 4000; transform: translate(-50%, -140%);
+  width: min(560px, calc(100vw - 20px)); display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px;
+  background: #1f2430; color: #fff; border-radius: 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, .25); font-size: 14px; transition: transform .3s ease;
+}
+.update-bar.show { transform: translate(-50%, 0); }
+.update-bar span { flex: 1; line-height: 1.4; }
+.update-bar .btn { flex: none; }
+.update-x { flex: none; border: 0; background: none; color: #cbd5e1; width: 30px; height: 30px; border-radius: 50%; cursor: pointer; }

@@ -2,7 +2,7 @@ import { initializeApp } from 'firebase/app';
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   connectFirestoreEmulator, doc, collection, onSnapshot, setDoc, updateDoc,
-  deleteDoc, addDoc, getDoc, serverTimestamp, deleteField,
+  deleteDoc, addDoc, getDoc, getDocs, writeBatch, serverTimestamp, deleteField,
 } from 'firebase/firestore';
 
 let firebaseConfig = null;
@@ -153,4 +153,17 @@ export function updateShop(tripId, id, data, me) {
 }
 export function removeShop(tripId, id) {
   return deleteDoc(doc(db, 'trips', tripId, 'shopping', id));
+}
+
+/** 여행 완전 삭제: 일정·메모·쇼핑·접속자 문서를 지운 뒤 여행 문서 삭제 */
+export async function deleteTrip(id) {
+  for (const sub of ['items', 'notes', 'shopping', 'presence']) {
+    const snap = await getDocs(collection(db, 'trips', id, sub));
+    for (let i = 0; i < snap.docs.length; i += 400) {
+      const b = writeBatch(db);
+      snap.docs.slice(i, i + 400).forEach((d) => b.delete(d.ref));
+      await b.commit();
+    }
+  }
+  await deleteDoc(doc(db, 'trips', id));
 }
