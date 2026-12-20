@@ -509,3 +509,9 @@ html:not(.desk) .trip.free.view-map .fab { display: none; }
 .gl-prec.exact { background: #ecfdf5; color: #047857; }
 .gl-prec.approx { background: #fffbeb; color: #92400e; }
 .gl-prec.none { background: #fef2f2; color: #b91c1c; }
+.glink-loading { list-style: none; display: flex; align-items: center; gap: 10px; justify-content: center; padding: 22px 8px; color: #1d4ed8; font-weight: 600; }
+.spin { width: 18px; height: 18px; border: 2.5px solid #bfdbfe; border-top-color: #1a73e8; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.gl-msg { margin: 0; font-size: 14px; line-height: 1.55; color: #334155; }
+.gl-input { font-size: 16px; padding: 11px 12px; border: 1px solid #cbd5e1; border-radius: 10px; background: #fff; }
+p.glink-help { margin: 8px 2px 0; font-size: 12.5px; color: #64748b; }

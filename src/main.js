@@ -899,12 +899,7 @@ function openSearch({ onPick, initial = '', title = '' } = {}) {
         <button type="button" class="btn small" id="paste-link">📋 구글지도 링크 붙여넣기</button>
         <a class="btn small" id="gsearch" target="_blank" rel="noopener">🔎 구글지도에서 찾기 ↗</a>
       </div>
-      <details class="glink-help"><summary>구글지도에서 찾은 장소를 그대로 연결하는 방법</summary>
-        <ol><li>위 <b>🔎 구글지도에서 찾기</b>를 눌러 구글지도에서 장소를 찾아요.</li>
-        <li><b>휴대폰:</b> 장소 화면의 <b>공유</b> → <b>복사</b> (이름·주소가 같이 복사되면 더 정확해요)<br><b>컴퓨터:</b> 장소를 연 상태에서 <b>주소창의 링크</b>를 복사</li>
-        <li>돌아와서 <b>📋 구글지도 링크 붙여넣기</b>를 누르거나 검색칸에 붙여넣어요.</li></ol>
-        <p class="muted small">컴퓨터 주소창 링크에는 정확한 좌표가 들어 있어요. 휴대폰 공유용 짧은 링크는 이름·주소로 위치를 찾고, 구글 평점·리뷰 버튼은 그 구글 장소로 정확히 열려요.</p>
-      </details>` : ''}
+      <p class="glink-help">구글지도 앱에서 장소 → <b>공유</b> → <b>링크 복사</b> 후 위 <b>📋</b> 버튼을 누르면 그 장소가 바로 연결돼요.</p>` : ''}
       ${FREE ? `<div class="mchips in-sheet">${F.CATS.map(([k, ico, label]) => `<button data-cat="${k}">${ico} ${label}</button>`).join('')}</div>` : ''}
       <ul class="results" id="results"></ul>
       ${onPick ? '' : '<button class="btn block ghost" id="memo-only">✎ 장소 없이 일정/메모만 추가</button>'}
@@ -971,40 +966,30 @@ function openSearch({ onPick, initial = '', title = '' } = {}) {
   };
   const showLink = async (info) => {
     const my = ++seq;
-    results.innerHTML = '<li class="muted pad">🔗 구글지도 링크 확인 중…</li>';
+    results.innerHTML = '<li class="glink-loading"><span class="spin"></span>구글지도 장소 불러오는 중…</li>';
     const p = await F.resolveGoogleLink(info, searchBias());
     if (my !== seq) return true;
     if (p.name === '구글지도 장소') p.name = '';
-    const prec = {
-      exact: '✅ 링크에 들어 있는 <b>정확한 위치</b>로 연결돼요.',
-      approx: '📍 짧은 공유 링크라 <b>이름·주소로 찾은 대략적인 위치</b>예요. 지도 핀은 근처에 찍히고, 구글 평점·리뷰 버튼은 이 구글 장소로 정확히 열려요.',
-      none: p.name ? '⚠️ 위치는 찾지 못했어요. 지도 핀 없이 <b>구글지도 링크만</b> 연결돼요. 이름을 영어·일본어로 바꿔서 다시 찾아볼 수 있어요.'
-        : '⚠️ 짧은 링크만으로는 장소 이름을 알 수 없어요. 아래에 <b>장소 이름을 적고</b> "위치 다시 찾기"를 눌러주세요. (구글지도 공유 글을 통째로 붙여넣으면 이름·주소가 같이 들어와요)',
-    }[p.precision];
-    results.innerHTML = `<li class="glink-card">
-      <div class="gl-head">🔗 구글지도 링크에서 가져온 장소</div>
-      <label class="gl-name">장소 이름<input id="gl-name" maxlength="100" value="${esc(p.name)}" placeholder="예: 이치란 시부야"></label>
-      ${p.address ? `<div class="muted small">${esc(p.address)}</div>` : ''}
-      <p class="gl-prec ${p.precision}">${prec}</p>
-      ${p.lat != null ? `<div class="gembed"><iframe loading="lazy" src="${F.placeEmbedUrl(p)}" referrerpolicy="no-referrer-when-downgrade" title="구글지도 미리보기"></iframe></div>` : ''}
-      ${p.precision !== 'exact' ? '<button class="btn small block" id="gl-find">🔍 위 이름으로 위치 다시 찾기</button>' : ''}
-      <button class="btn primary block" id="gl-use">${onPick ? '이 장소로 연결' : '이 장소 선택'}</button>
-      <a class="btn block ghost" href="${esc(p.mapsUrl)}" target="_blank" rel="noopener">구글지도에서 확인 ↗</a>
-    </li>`;
-    const gf = $('#gl-find', results);
-    if (gf) {
-      gf.onclick = () => {
-        const nm = $('#gl-name', results).value.trim();
-        if (!nm || nm === '구글지도 장소') { toast('장소 이름을 먼저 적어주세요'); $('#gl-name', results).focus(); return; }
-        showLink({ ...info, name: nm, address: null, lat: null, lng: null });
-      };
-    }
-    $('#gl-use', results).onclick = () => {
-      const nm = $('#gl-name', results).value.trim();
-      if (!nm) { toast('장소 이름을 적어주세요'); $('#gl-name', results).focus(); return; }
-      p.name = nm; p.main = nm;
+    // 이름과 위치를 찾았으면 바로 연결
+    if (p.name && p.lat != null) {
+      results.innerHTML = `<li class="glink-loading">✅ '${esc(p.name)}' 연결 중…</li>`;
       pick(p);
+      return true;
+    }
+    // 드물게 자동으로 못 읽은 경우: 이름만 적으면 되도록
+    results.innerHTML = `<li class="glink-card">
+      <p class="gl-msg">${p.name ? `<b>${esc(p.name)}</b> 장소예요.<br>지도 위치만 못 찾았는데, 그대로 연결해도 구글지도 버튼은 이 장소로 열려요.` : '이 링크를 자동으로 읽지 못했어요 😢<br><b>장소 이름</b>만 적어주시면 찾아드릴게요.'}</p>
+      <input id="gl-name" class="gl-input" maxlength="100" value="${esc(p.name)}" placeholder="장소 이름 (예: 이치란 시부야)">
+      <button class="btn primary block" id="gl-find">🔍 찾기</button>
+      ${p.name ? `<button class="btn block" id="gl-use">그대로 연결</button>` : ''}
+    </li>`;
+    $('#gl-find', results).onclick = () => {
+      const nm = $('#gl-name', results).value.trim();
+      if (!nm) { $('#gl-name', results).focus(); return; }
+      showLink({ ...info, name: nm, address: null, lat: null, lng: null, noExpand: true });
     };
+    const gu = $('#gl-use', results);
+    if (gu) gu.onclick = () => { p.name = $('#gl-name', results).value.trim() || p.name; p.main = p.name; pick(p); };
     return true;
   };
   // 검색칸은 줄바꿈을 지워버려서, 붙여넣는 순간의 원본(이름·주소·링크 여러 줄)을 따로 읽음
@@ -2148,11 +2133,10 @@ function setupMapSearch() {
     const info = F.parseGoogleLink(text);
     if (!info) return false;
     ++seq;
-    openMapPanel('<p class="rempty">🔗 구글지도 링크 확인 중…</p>');
+    openMapPanel('<p class="rempty">구글지도 장소 불러오는 중…</p>');
     const p = await F.resolveGoogleLink(info, searchBias());
-    q.value = p.name;
-    if (p.lat == null) { closeMapPanel(); toast('위치를 찾지 못해서 구글지도 링크만 연결돼요'); openPlaceFree(p); return true; }
-    if (p.precision === 'approx') toast('짧은 공유 링크라 이름·주소로 찾은 대략적인 위치예요. ⭐ 버튼은 정확한 구글 장소로 열려요.', { ms: 5000 });
+    q.value = p.name === '구글지도 장소' ? '' : p.name;
+    if (p.lat == null) { closeMapPanel(); toast('지도 위치는 못 찾았어요. 장소 이름을 확인해 주세요.'); openPlaceFree(p); return true; }
     selectPlace(p);
     return true;
   };

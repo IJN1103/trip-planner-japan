@@ -271,8 +271,82 @@ export function parseGoogleLink(text) {
   return out;
 }
 
-/** 링크 정보를 장소로: 좌표가 없으면 주소 → 이름 순으로 찾아서 대략적인 위치를 넣음 */
+// ---------- 짧은 공유 링크(maps.app.goo.gl) 풀기 ----------
+// 브라우저는 보안 규칙 때문에 구글 링크를 직접 열어볼 수 없어서, 공개 중계 서버로 링크가 가리키는 곳을 읽어옴.
+// (보내는 건 장소 링크뿐이에요. 하나가 안 되면 다음 서버로)
+async function fetchT(url, ms = 9000) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
+  try { return await fetch(url, { signal: ac.signal }); } finally { clearTimeout(t); }
+}
+const PROXIES = [
+  async (u) => {
+    const r = await fetchT(`https://api.allorigins.win/get?url=${encodeURIComponent(u)}`);
+    if (!r.ok) throw new Error(String(r.status));
+    const j = await r.json();
+    return { finalUrl: j.status?.url || '', html: j.contents || '' };
+  },
+  async (u) => {
+    const r = await fetchT(`https://corsproxy.io/?url=${encodeURIComponent(u)}`);
+    if (!r.ok) throw new Error(String(r.status));
+    return { finalUrl: r.headers.get('x-final-url') || '', html: await r.text() };
+  },
+  async (u) => {
+    const r = await fetchT(`https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(u)}`);
+    if (!r.ok) throw new Error(String(r.status));
+    return { finalUrl: '', html: await r.text() };
+  },
+];
+const unent = (s) => s.replace(/&amp;/g, '&').replace(/&#39;|&#x27;/g, "'").replace(/&quot;/g, '"').replace(/\\u003d/g, '=').replace(/\\u0026/g, '&').replace(/\\\//g, '/');
+
+function infoFromPage({ finalUrl, html }) {
+  const out = {};
+  let fu = finalUrl || '';
+  try { // 유럽 등에서 동의 페이지로 가면 continue 안에 원래 주소가 있음
+    const u = new URL(fu);
+    if (/consent\./.test(u.hostname) && u.searchParams.get('continue')) fu = u.searchParams.get('continue');
+  } catch { /* ignore */ }
+  const h = unent(html || '');
+  const candidates = [fu, ...(h.match(/https?:\/\/(?:www\.)?google\.[a-z.]+\/maps\/place\/[^"'\s<>]+/g) || []), ...(h.match(/https?:\/\/maps\.google\.[a-z.]+\/maps\?[^"'\s<>]+/g) || [])];
+  for (const c of candidates) {
+    if (!c || !hasGoogleLink(c)) continue;
+    const i = parseGoogleLink(c);
+    if (!i) continue;
+    if (!out.name && i.name) out.name = i.name;
+    if (out.lat == null && i.lat != null) { out.lat = i.lat; out.lng = i.lng; }
+    if (!out.cid && i.cid) out.cid = i.cid;
+  }
+  if (out.lat == null) {
+    const sm = h.match(/staticmap\?[^"']*?(?:center|markers)=(-?\d+\.\d+)(?:%2C|,)(-?\d+\.\d+)/);
+    if (sm) { out.lat = +sm[1]; out.lng = +sm[2]; }
+  }
+  const og = h.match(/<meta[^>]+(?:property|itemprop)=["'](?:og:title|name)["'][^>]+content=["']([^"']+)["']/i)
+    || h.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|itemprop)=["'](?:og:title|name)["']/i);
+  if (og) {
+    const [nm, addr] = og[1].split(/\s+·\s+/);
+    if (!out.name && nm && !/^Google/.test(nm)) out.name = nm.trim();
+    if (addr) out.address = addr.trim();
+  }
+  return out;
+}
+
+/** 짧은 링크·좌표 없는 링크를 실제 장소 정보로 (실패하면 빈 객체) */
+export async function expandGoogleLink(url) {
+  for (const px of PROXIES) {
+    try {
+      const got = infoFromPage(await px(url));
+      if (got.lat != null || got.name) return got;
+    } catch { /* 다음 서버로 */ }
+  }
+  return {};
+}
+
+/** 링크 정보를 장소로: 좌표가 없으면 링크를 풀어서 읽고, 그래도 없으면 주소 → 이름으로 찾음 */
 export async function resolveGoogleLink(info, bias) {
+  if (info.lat == null && !info.noExpand) {
+    const ex = await expandGoogleLink(info.url);
+    info = { ...info, name: ex.name || info.name, address: info.address || ex.address || null, lat: ex.lat ?? null, lng: ex.lng ?? null, cid: info.cid || ex.cid || null };
+  }
   let { name, lat, lng, address } = info;
   let precision = lat != null ? 'exact' : 'none';
   let category = null;
