@@ -56,6 +56,11 @@ jobs:
           ALLOW_UNCAPPED: ${{ vars.ALLOW_UNCAPPED }}
         run: bash scripts/bootstrap.sh
 
+      - name: Import trips from seed/ (only once, never overwrites)
+        env:
+          PROJECT_ID: ${{ steps.auth.outputs.project_id }}
+        run: node scripts/seed.mjs || echo "::warning title=시트 가져오기 실패::로그를 확인하세요. 사이트 배포는 계속합니다."
+
       - name: Build
         run: npm run build
 

@@ -204,13 +204,19 @@ function renderSetupNeeded() {
 // ------------------------------------------------------------------
 // 홈
 // ------------------------------------------------------------------
+// seed/ 폴더의 여행(시트에서 가져온 여행)은 홈에 바로 보여줌
+const FEATURED = __FEATURED_TRIPS__; // vite.config.js 에서 seed/*.json 의 id·제목·날짜만 주입
+
 function renderHome() {
   document.title = '여행 계획';
   const today = fmtDay(new Date());
-  const recent = recentTrips();
+  const recent = recentTrips().filter((t) => !FEATURED.some((f) => f.id === t.id));
   $('#app').innerHTML = `<div class="home">
     <div class="hero"><div class="logo">🧳</div><h1>함께 짜는 여행 계획</h1>
       <p class="muted">링크 하나로 친구들과 실시간으로 일정을 짜요.</p></div>
+    ${FEATURED.length ? `<section class="card-list featured"><h2>✈️ 우리 여행</h2>${FEATURED.map((t) => `
+      <a class="trip-link" href="#/t/${esc(t.id)}"><div><b>${esc(t.title)}</b>
+      <span class="muted">${esc(t.startDate)} ~ ${esc(t.endDate)}</span></div><span>›</span></a>`).join('')}</section>` : ''}
     ${recent.length ? `<section class="card-list"><h2>최근 여행</h2>${recent.map((t) => `
       <a class="trip-link" href="#/t/${esc(t.id)}"><div><b>${esc(t.title)}</b>
       <span class="muted">${esc(t.startDate)} ~ ${esc(t.endDate)}</span></div><span>›</span></a>`).join('')}</section>` : ''}
@@ -260,12 +266,18 @@ function renderHome() {
 const S = {
   tripId: null, trip: null, items: new Map(), loaded: false,
   day: null, view: 'plan', showAllOnMap: false,
-  presence: [], myDeletes: new Set(), openItemId: null, flash: new Set(),
+  presence: [], myDeletes: new Set(), openItemId: null, flash: new Set(), notes: new Map(),
 };
 
 function itemsOn(day) {
-  return [...S.items.values()].filter((it) => (day === 'inbox' ? !it.day : it.day === day))
-    .sort((a, b) => (a.time || '99:99').localeCompare(b.time || '99:99') || (a.order || 0) - (b.order || 0));
+  // 시간 없는 일정은 순서상 바로 앞 일정의 시간을 따라가서, 시트에 적은 순서가 유지됨
+  const list = [...S.items.values()].filter((it) => (day === 'inbox' ? !it.day : it.day === day))
+    .sort((a, b) => (a.order || 0) - (b.order || 0));
+  let last = '00:00';
+  const key = new Map();
+  for (const it of list) { if (it.time) last = it.time; key.set(it.id, it.time || last); }
+  return list.sort((a, b) => key.get(a.id).localeCompare(key.get(b.id))
+    || (a.time ? 0 : 1) - (b.time ? 0 : 1) || (a.order || 0) - (b.order || 0));
 }
 function tripDays() {
   const out = new Set();
@@ -287,7 +299,7 @@ function dayLabel(day) {
 }
 
 async function renderTrip(tripId) {
-  Object.assign(S, { tripId, trip: null, items: new Map(), loaded: false, day: null, presence: [], openItemId: null });
+  Object.assign(S, { tripId, trip: null, items: new Map(), notes: new Map(), loaded: false, day: null, presence: [], openItemId: null });
   S.view = sessionStorage.getItem('tp.view') || 'plan';
   $('#app').innerHTML = `<div class="trip view-${S.view}" id="trip">
     <header class="topbar">
@@ -314,7 +326,7 @@ async function renderTrip(tripId) {
   </div>`;
 
   $$('.tabs button').forEach((b) => { b.onclick = () => setView(b.dataset.view); });
-  $('#fab').onclick = () => openSearch();
+  $('#fab').onclick = () => (S.day === 'notes' ? openNote(null) : openSearch());
   $('#share-btn').onclick = shareTrip;
   $('#settings-btn').onclick = openSettings;
   $('#all-days').onchange = (e) => { S.showAllOnMap = e.target.checked; renderMap(true); };
@@ -366,6 +378,16 @@ async function renderTrip(tripId) {
     renderAll();
   }, (err) => console.error(err));
 
+  const unsubNotes = DB.watchNotes(tripId, (snap) => {
+    for (const ch of snap.docChanges()) {
+      if (ch.type === 'removed') S.notes.delete(ch.doc.id);
+      else S.notes.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() });
+    }
+    renderDays();
+    if (S.day === 'notes') renderPlan();
+  }, (err) => console.error(err));
+  cleanup.push(unsubNotes);
+
   // 접속자 표시 (25초마다 갱신)
   const beat = () => { if (document.visibilityState === 'visible') DB.heartbeat(tripId, me).catch(() => {}); };
   beat();
@@ -408,10 +430,11 @@ function renderPresence() {
 function renderAll() {
   if (!S.trip) return;
   const days = tripDays();
-  if (!S.day || (S.day !== 'inbox' && !days.includes(S.day))) {
+  const special = (d) => d === 'inbox' || d === 'notes';
+  if (!S.day || (!special(S.day) && !days.includes(S.day))) {
     const saved = sessionStorage.getItem(`tp.day.${S.tripId}`);
     const today = fmtDay(new Date());
-    S.day = (saved && (saved === 'inbox' || days.includes(saved))) ? saved : (days.includes(today) ? today : days[0] || 'inbox');
+    S.day = (saved && (special(saved) || days.includes(saved))) ? saved : (days.includes(today) ? today : days[0] || 'inbox');
   }
   renderDays();
   renderPlan();
@@ -434,7 +457,8 @@ function renderDays() {
   const el = $('#days');
   el.innerHTML = days.map((d, i) => `<button class="chip ${S.day === d ? 'on' : ''}" data-day="${d}" style="--c:${DAY_COLORS[i % DAY_COLORS.length]}">
       <b>Day ${i + 1}</b><span>${shortDay(d)}</span>${counts[d] ? `<i>${counts[d]}</i>` : ''}</button>`).join('')
-    + `<button class="chip inbox ${S.day === 'inbox' ? 'on' : ''}" data-day="inbox" style="--c:#8a94a6"><b>📌 장소함</b><span>날짜 미정</span>${counts.inbox ? `<i>${counts.inbox}</i>` : ''}</button>`;
+    + `<button class="chip inbox ${S.day === 'inbox' ? 'on' : ''}" data-day="inbox" style="--c:#8a94a6"><b>📌 장소함</b><span>날짜 미정</span>${counts.inbox ? `<i>${counts.inbox}</i>` : ''}</button>`
+    + `<button class="chip ${S.day === 'notes' ? 'on' : ''}" data-day="notes" style="--c:#475569"><b>📝 메모</b><span>준비물·취향</span>${S.notes.size ? `<i>${S.notes.size}</i>` : ''}</button>`;
   $$('.chip', el).forEach((c) => { c.onclick = () => selectDay(c.dataset.day); });
   const on = $('.chip.on', el);
   if (on) {
@@ -454,6 +478,7 @@ function departureFor(item) {
 function renderPlan() {
   const el = $('#plan');
   if (!S.loaded) return;
+  if (S.day === 'notes') { renderNotes(el); return; }
   const list = itemsOn(S.day);
   const isInbox = S.day === 'inbox';
   const located = list.filter((it) => it.lat != null);
@@ -580,7 +605,7 @@ function setupSwipe() {
     const dx = e.changedTouches[0].clientX - sx;
     const dy = e.changedTouches[0].clientY - sy;
     if (Date.now() - t0 > 600 || Math.abs(dx) < 70 || Math.abs(dy) > 50) return;
-    const all = [...tripDays(), 'inbox'];
+    const all = [...tripDays(), 'inbox', 'notes'];
     const i = all.indexOf(S.day);
     const next = all[i + (dx < 0 ? 1 : -1)];
     if (next) selectDay(next);
@@ -637,11 +662,11 @@ function searchBias() {
   return { lat: pts.reduce((a, p) => a + p.lat, 0) / pts.length, lng: pts.reduce((a, p) => a + p.lng, 0) / pts.length };
 }
 
-function openSearch() {
-  const el = openSheet(`<div class="search">
+function openSearch({ onPick, initial = '', title = '' } = {}) {
+  const el = openSheet(`<div class="search">${title ? `<h2 class="sheet-title">${esc(title)}</h2>` : ''}
       <div class="search-bar"><span>🔍</span><input id="q" type="search" placeholder="장소, 맛집, 호텔 검색" autocomplete="off" enterkeyhint="search"></div>
       <ul class="results" id="results"></ul>
-      <button class="btn block ghost" id="memo-only">✎ 장소 없이 일정/메모만 추가</button>
+      ${onPick ? '' : '<button class="btn block ghost" id="memo-only">✎ 장소 없이 일정/메모만 추가</button>'}
       ${G.mapsConfigured ? '<p class="muted small center">지도 화면에서 가게·명소 아이콘을 눌러서도 추가할 수 있어요.</p>' : '<p class="muted small center">Google Maps API 키가 없어서 장소 검색을 쓸 수 없어요.</p>'}
     </div>`, { className: 'tall' });
   const q = $('#q', el);
@@ -650,7 +675,7 @@ function openSearch() {
   let seq = 0;
   const show = (list) => {
     results.innerHTML = list.map((r) => `<li><button data-id="${esc(r.placeId)}"><b>${esc(r.main)}</b><span class="muted">${esc(r.secondary)}</span></button></li>`).join('');
-    $$('button', results).forEach((b) => { b.onclick = () => openPlace({ placeId: b.dataset.id }); });
+    $$('button', results).forEach((b) => { b.onclick = () => (onPick ? onPick(b.dataset.id) : openPlace({ placeId: b.dataset.id })); });
   };
   const run = debounce(async (text, full) => {
     const my = ++seq;
@@ -670,7 +695,8 @@ function openSearch() {
   }, 400);
   q.oninput = () => run(q.value.trim(), false);
   q.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); run(q.value.trim(), true); q.blur(); } };
-  $('#memo-only', el).onclick = () => openMemo();
+  if (!onPick) $('#memo-only', el).onclick = () => openMemo();
+  if (initial) { q.value = initial; run(initial, true); }
 }
 
 function dayOptions(selected) {
@@ -679,7 +705,7 @@ function dayOptions(selected) {
     + `<option value="" ${!selected ? 'selected' : ''}>📌 장소함 (날짜 미정)</option>`;
 }
 
-function defaultDay() { return S.day === 'inbox' ? '' : S.day; }
+function defaultDay() { return S.day === 'inbox' || S.day === 'notes' ? '' : S.day; }
 
 function itemForm(item, { isNew, memo }) {
   return `<form class="form item-form">
@@ -713,7 +739,7 @@ async function saveNew(data) {
     await DB.addItem(S.tripId, data, me);
     closeAllSheets();
     toast(`'${esc(data.name)}' 추가했어요${dup ? ` <span class="muted">(${dayLabel(dup.day)}에도 있어요)</span>` : ''}`);
-    if (data.day !== (S.day === 'inbox' ? null : S.day)) selectDay(data.day || 'inbox');
+    if (data.day !== (S.day === 'inbox' || S.day === 'notes' ? null : S.day)) selectDay(data.day || 'inbox');
   } catch (err) {
     console.error(err);
     toast('추가하지 못했어요. 네트워크를 확인해 주세요.');
@@ -813,6 +839,7 @@ async function openItem(id) {
   const base = { ...item, photos: [], reviews: [], hours: [] };
   content.innerHTML = `${memo ? `<h2 class="sheet-title">✎ ${esc(item.name)}</h2>` : `<div id="ph">${placeHeader(base)}</div>`}
     ${itemForm(item, { isNew: false, memo })}
+    ${G.mapsConfigured ? `<button type="button" class="btn block small ghost relink" id="relink">📍 ${memo ? '구글 지도 장소 연결' : '장소 바꾸기'}</button>` : ''}
     ${memo ? '' : '<div id="extras"><div class="loading">구글 평점·리뷰 불러오는 중…</div></div>'}`;
   const f = $('form', content);
   openSheetState = { el, form: f, dirty: false };
@@ -854,6 +881,15 @@ async function openItem(id) {
     $('.remote-note', f).hidden = true;
   };
 
+  const relink = $('#relink', content);
+  if (relink) {
+    relink.onclick = () => openSearch({
+      title: `'${item.name}' 장소 찾기`,
+      initial: item.name.replace(/[✈️🏨()（）]/gu, ' ').trim(),
+      onPick: (placeId) => linkPlace(id, placeId),
+    });
+  }
+
   if (memo || !G.mapsConfigured) {
     if (!memo) $('#extras', content).innerHTML = '';
     return;
@@ -872,6 +908,88 @@ async function openItem(id) {
   } catch (err) {
     if (!el.isConnected) return;
     $('#extras', content).innerHTML = `<p class="muted pad">구글 정보를 불러오지 못했어요 (${esc(err.message)})</p>`;
+  }
+}
+
+// 일정의 날짜·시간·메모·이름은 그대로 두고 구글 장소만 연결/교체
+async function linkPlace(id, placeId) {
+  try {
+    const p = await G.placeDetails(placeId);
+    const cur = S.items.get(id);
+    const autoNote = "📍 위치는 이름으로 자동 검색했어요. 다르면 '장소 바꾸기'를 눌러주세요.";
+    const note = (cur?.note || '').split('\n').filter((l) => l !== autoNote && !l.startsWith("📍 어느") && !l.startsWith("📍 지점") && !l.startsWith("📍 정확한")).join('\n').trim() || null;
+    await DB.updateItem(S.tripId, id, {
+      placeId: p.placeId, lat: p.lat, lng: p.lng, address: p.address, rating: p.rating,
+      userRatingCount: p.userRatingCount, category: p.category, mapsUrl: p.mapsUrl, note,
+    }, me);
+    closeAllSheets();
+    toast(`'${esc(cur?.name || p.name)}'에 '${esc(p.name)}' 위치를 연결했어요`);
+    setTimeout(() => openItem(id), 350);
+  } catch (err) {
+    console.error(err);
+    toast(`연결하지 못했어요: ${esc(err.message)}`);
+  }
+}
+
+// ------------------------------------------------------------------
+// 여행 메모 (항공·숙소, 구매목록, 취향 등)
+// ------------------------------------------------------------------
+function linkify(text) {
+  return esc(text).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+}
+
+function renderNotes(el) {
+  const notes = [...S.notes.values()].sort((a, b) => (a.order || 0) - (b.order || 0));
+  el.innerHTML = `<div class="day-head"><div><h2 style="--c:#475569">📝 메모</h2>
+      <p class="muted">항공·숙소, 구매목록, 취향 등 함께 보는 메모</p></div>
+      <button class="btn small" id="add-note">＋ 메모</button></div>
+    ${notes.length ? notes.map((n) => `<article class="note-card" data-id="${n.id}">
+        <header><h3>${esc(n.title)}</h3><button class="btn small ghost" data-edit="${n.id}">편집</button></header>
+        <div class="note-body">${linkify(n.body || '')}</div>
+        ${n.updatedBy ? `<div class="by muted">${esc(n.updatedBy)}</div>` : ''}
+      </article>`).join('') : '<div class="empty"><div class="big">📝</div><p>아직 메모가 없어요.<br>준비물, 구매목록 등을 적어두세요.</p></div>'}
+    <div class="spacer"></div>`;
+  $('#add-note', el).onclick = () => openNote(null);
+  $$('[data-edit]', el).forEach((b) => { b.onclick = () => openNote(b.dataset.edit); });
+}
+
+function openNote(id) {
+  const n = id ? S.notes.get(id) : { title: '', body: '' };
+  if (!n) return;
+  const el = openSheet(`<form class="form note-form">
+      <h2 class="sheet-title">${id ? '메모 편집' : '새 메모'}</h2>
+      <label>제목<input name="title" maxlength="100" value="${esc(n.title)}" placeholder="예: 준비물" required></label>
+      <label>내용<textarea name="body" rows="14" maxlength="20000" placeholder="자유롭게 적어주세요">${esc(n.body || '')}</textarea></label>
+      <div class="row form-actions">
+        ${id ? '<button type="button" class="btn danger ghost" data-a="delete">삭제</button>' : ''}
+        <button class="btn primary grow">${id ? '저장' : '추가'}</button>
+      </div>
+    </form>`, { className: 'tall' });
+  const f = $('form', el);
+  if (!id) setTimeout(() => f.title.focus(), 250);
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const data = { title: f.title.value.trim(), body: f.body.value };
+    if (!data.title) return;
+    try {
+      if (id) await DB.updateNote(S.tripId, id, data, me);
+      else await DB.addNote(S.tripId, data, me);
+      closeSheet();
+      toast('저장했어요');
+    } catch (err) { console.error(err); toast('저장하지 못했어요'); }
+  };
+  const del = $('[data-a=delete]', f);
+  if (del) {
+    del.onclick = async () => {
+      const ok = await confirmSheet(`'${esc(n.title)}' 메모를 삭제할까요?`, '삭제', true);
+      if (!ok) return;
+      const backup = { title: n.title, body: n.body, order: n.order };
+      try {
+        await DB.removeNote(S.tripId, id);
+        closeAllSheets();
+        toast('메모를 삭제했어요', { action: '되돌리기', ms: 6000, onAction: () => DB.addNote(S.tripId, backup, me) });
+      } catch { toast('삭제하지 못했어요'); }
+    };
   }
 }
 

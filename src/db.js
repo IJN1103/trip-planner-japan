@@ -108,3 +108,22 @@ export function watchPresence(tripId, cb) {
 export function patchPlaceSnapshot(tripId, id, data) {
   return updateDoc(doc(db, 'trips', tripId, 'items', id), data);
 }
+
+// ---------- 여행 메모 ----------
+export function watchNotes(tripId, cb, onErr) {
+  return onSnapshot(collection(db, 'trips', tripId, 'notes'), cb, onErr);
+}
+export function addNote(tripId, data, me) {
+  return addDoc(collection(db, 'trips', tripId, 'notes'), {
+    title: data.title, body: data.body || '', order: data.order ?? Date.now(),
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: me.name, updatedById: me.id,
+  });
+}
+export function updateNote(tripId, id, data, me) {
+  return updateDoc(doc(db, 'trips', tripId, 'notes', id), {
+    ...data, updatedAt: serverTimestamp(), updatedBy: me.name, updatedById: me.id,
+  });
+}
+export function removeNote(tripId, id) {
+  return deleteDoc(doc(db, 'trips', tripId, 'notes', id));
+}
