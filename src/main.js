@@ -2,8 +2,6 @@ import './style.css';
 import * as DB from './db.js';
 import * as G from './google.js';
 import * as F from './free.js';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
 
 // Google 지도 키가 없으면(결제 없는 무료 요금제) OpenStreetMap 기반 무료 모드로 동작
 const FREE = !G.mapsConfigured;
@@ -300,7 +298,7 @@ function renderHome() {
 const S = {
   tripId: null, trip: null, items: new Map(), loaded: false,
   day: null, view: 'plan', showAllOnMap: false,
-  presence: [], myDeletes: new Set(), openItemId: null, flash: new Set(), notes: new Map(), shop: new Map(), shopFilter: 'todo',
+  presence: [], myDeletes: new Set(), editMode: false, renderPending: false, mapCat: null, openItemId: null, flash: new Set(), notes: new Map(), shop: new Map(), shopFilter: 'todo',
 };
 
 function itemsOn(day) {
@@ -336,7 +334,7 @@ async function renderTrip(tripId) {
   Object.assign(S, { tripId, trip: null, items: new Map(), notes: new Map(), shop: new Map(), loaded: false, day: null, presence: [], openItemId: null });
   S.view = sessionStorage.getItem('tp.view') || 'plan';
   const featured = FEATURED.some((f) => f.id === tripId);
-  $('#app').innerHTML = `<div class="trip view-${S.view}" id="trip">
+  $('#app').innerHTML = `<div class="trip view-${S.view} ${FREE ? 'free' : ''}" id="trip">
     <header class="topbar">
       ${featured ? '<span style="width:8px"></span>' : '<a class="icon-btn" href="#/home" aria-label="여행 목록">‹</a>'}
       <div class="title" id="trip-title"><h1>불러오는 중…</h1><small></small></div>
@@ -353,7 +351,7 @@ async function renderTrip(tripId) {
       <section class="mapwrap" id="mapwrap">
         <div id="map"></div>
         <div class="map-overlay" id="map-overlay"></div>
-        <label class="map-toggle"><input type="checkbox" id="all-days"> 모든 날짜 표시</label>
+        ${FREE ? mapSearchMarkup() : '<label class="map-toggle"><input type="checkbox" id="all-days"> 모든 날짜 표시</label>'}
         <div class="map-hint" id="map-hint" hidden>지도를 길게 눌러(컴퓨터는 오른쪽 클릭) 장소 추가</div>
       </section>
     </main>
@@ -362,7 +360,16 @@ async function renderTrip(tripId) {
   </div>`;
 
   $$('.viewseg button').forEach((b) => { b.onclick = () => setView(b.dataset.view); });
-  $('#fab').onclick = () => (S.day === 'notes' ? openNote(null) : S.day === 'shop' ? openShopItem(null) : openSearch());
+  $('#plan').addEventListener('focusout', () => setTimeout(() => {
+    const ae = document.activeElement;
+    if (S.renderPending && !(ae?.classList?.contains('live') && $('#plan')?.contains(ae))) renderPlan();
+  }, 60));
+  $('#fab').onclick = () => {
+    if (S.day === 'notes') openNote(null);
+    else if (S.day === 'shop') openShopItem(null);
+    else if (FREE && S.view === 'map' && !isDesktop() && $('#mq')) $('#mq').focus();
+    else openSearch();
+  };
   const lb = $('#layout-btn');
   if (lb) lb.onclick = () => { setLayout(isDesktop() ? 'mobile' : 'desktop'); toast(isDesktop() ? '데스크톱 화면으로 바꿨어요' : '모바일 화면으로 바꿨어요'); };
   $('#settings-btn').onclick = openSettings;
@@ -460,7 +467,7 @@ function setView(v) {
   t.classList.toggle('view-plan', v === 'plan');
   t.classList.toggle('view-map', v === 'map');
   $$('.viewseg button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
-  if (v === 'map') { initMap(); setTimeout(() => { if (FREE) map?.invalidateSize(); renderMap(true); }, 60); }
+  if (v === 'map') { initMap(); setTimeout(() => { if (FREE) map?.resize(); renderMap(true); }, 60); }
 }
 
 function renderPresence() {
@@ -526,47 +533,78 @@ function departureFor(item) {
 function renderPlan() {
   const el = $('#plan');
   if (!S.loaded) return;
+  // 바로 편집 중인 칸이 있으면, 입력이 끊기지 않도록 다 쓸 때까지 다시 그리지 않음
+  const ae = document.activeElement;
+  if (ae && el.contains(ae) && ae.classList.contains('live')) { S.renderPending = true; return; }
+  S.renderPending = false;
   if (S.day === 'notes') { renderNotes(el); return; }
   if (S.day === 'shop') { renderShop(el); return; }
   const list = itemsOn(S.day);
   const isInbox = S.day === 'inbox';
   const located = list.filter((it) => it.lat != null);
   const color = dayColor(S.day);
+  const edit = S.editMode;
   let html = `<div class="day-head">
       <div><h2 style="--c:${color}">${isInbox ? '📌 장소함' : `${dayLabel(S.day)} <small>${longDay(S.day)}</small>`}</h2>
       <p class="muted">${isInbox ? '날짜를 정하지 않은 가고 싶은 곳' : `${list.length}개 일정`}</p></div>
-      ${!isInbox && located.length >= 2 ? '<button class="btn small" id="day-route">구글지도로 하루 경로</button>' : ''}
+      <div class="day-actions">
+        ${list.length ? `<button class="btn small ${edit ? 'primary' : ''}" id="edit-mode">${edit ? '✓ 편집 완료' : '✏️ 바로 편집'}</button>` : ''}
+        ${!edit && !isInbox && located.length >= 2 ? '<button class="btn small" id="day-route">구글지도로 하루 경로</button>' : ''}
+      </div>
     </div>`;
+  if (edit) html += '<p class="edit-banner">✏️ 시간·이름·메모를 바로 고칠 수 있어요. 고치면 자동 저장돼요. ↑↓로 순서를 바꿔요.</p>';
   if (!list.length) {
     html += `<div class="empty"><div class="big">${isInbox ? '📌' : '🗺'}</div>
       <p>${isInbox ? '가보고 싶은 곳을 모아두세요.' : '아직 일정이 없어요.'}<br>아래 <b>＋</b> 버튼으로 장소를 검색하거나<br>지도에서 장소를 눌러 추가할 수 있어요.</p></div>`;
   }
-  html += '<ol class="timeline">';
+  html += `<ol class="timeline ${edit ? 'editing' : ''}">`;
   let prev = null;
   let num = 0;
-  for (const it of list) {
+  list.forEach((it, idx) => {
     const hasLoc = it.lat != null;
     if (hasLoc) num++;
-    if (!isInbox && hasLoc && prev) {
+    const badge = hasLoc ? `<span class="num" style="background:${color}">${num}</span>` : '<span class="num memo">✎</span>';
+    if (!edit && !isInbox && hasLoc && prev) {
       html += FREE ? freeSeg(prev, it)
         : `<li class="seg" data-from="${prev.id}" data-to="${it.id}" data-ctx="seg:${prev.id}:${it.id}">${segShell(it.travelMode || 'TRANSIT')}</li>`;
     }
-    html += `<li class="item ${S.flash.has(it.id) ? 'flash' : ''}" data-id="${it.id}" data-ctx="item:${it.id}">
-      <div class="time">${it.time ? esc(it.time) : '<span class="muted">--:--</span>'}</div>
-      <button class="card" data-id="${it.id}">
-        <div class="name">${hasLoc ? `<span class="num" style="background:${color}">${num}</span>` : '<span class="num memo">✎</span>'}${esc(it.name)}</div>
-        ${it.rating != null || it.category ? `<div class="meta">${ratingHtml(it.rating, it.userRatingCount)}${it.rating != null && it.category ? ' · ' : ''}${it.category ? `<span class="muted">${esc(it.category)}</span>` : ''}</div>` : ''}
-        ${it.note ? `<div class="note">${esc(it.note)}</div>` : ''}
-        ${it.updatedBy ? `<div class="by"><span class="muted">${esc(it.updatedBy)}</span></div>` : ''}
-      </button>
-    </li>`;
+    if (edit) {
+      html += `<li class="item ie-item" data-id="${it.id}" data-ctx="item:${it.id}">
+        <div class="card ie">
+          <div class="ie-row top">
+            <input type="time" class="live ie-time" data-f="time" data-id="${it.id}" value="${esc(it.time || '')}" aria-label="시간">
+            <select class="live ie-day" data-f="day" data-id="${it.id}" aria-label="날짜">${dayOptions(it.day || '')}</select>
+          </div>
+          <div class="ie-row">${badge}<input class="live ie-name" data-f="name" data-id="${it.id}" maxlength="200" value="${esc(it.name)}" aria-label="이름"></div>
+          <textarea class="live ie-note" data-f="note" data-id="${it.id}" rows="1" maxlength="3000" placeholder="메모 추가" aria-label="메모">${esc(it.note || '')}</textarea>
+          <div class="ie-actions">
+            <button class="ie-btn" data-move="-1" data-id="${it.id}" ${idx === 0 ? 'disabled' : ''} aria-label="위로">↑ 위로</button>
+            <button class="ie-btn" data-move="1" data-id="${it.id}" ${idx === list.length - 1 ? 'disabled' : ''} aria-label="아래로">↓ 아래로</button>
+            <button class="ie-btn" data-open="${it.id}">상세</button>
+            <button class="ie-btn danger" data-del="${it.id}" aria-label="삭제">🗑</button>
+          </div>
+        </div>
+      </li>`;
+    } else {
+      html += `<li class="item ${S.flash.has(it.id) ? 'flash' : ''}" data-id="${it.id}" data-ctx="item:${it.id}">
+        <div class="time"><button class="time-btn" data-time="${it.id}" title="눌러서 시간 바꾸기">${it.time ? esc(it.time) : '<span class="muted">--:--</span>'}</button></div>
+        <button class="card" data-id="${it.id}">
+          <div class="name">${badge}${esc(it.name)}</div>
+          ${it.rating != null || it.category ? `<div class="meta">${ratingHtml(it.rating, it.userRatingCount)}${it.rating != null && it.category ? ' · ' : ''}${it.category ? `<span class="muted">${esc(it.category)}</span>` : ''}</div>` : ''}
+          ${it.note ? `<div class="note">${esc(it.note)}</div>` : ''}
+          ${it.updatedBy ? `<div class="by"><span class="muted">${esc(it.updatedBy)}</span></div>` : ''}
+        </button>
+      </li>`;
+    }
     if (hasLoc) prev = it;
-  }
-  html += `</ol>${list.length ? `<p class="muted small center ctx-hint">일정을 ${isDesktop() ? '오른쪽 클릭' : '길게 누르면'} 수정·날짜 옮기기·복제·삭제 메뉴가 나와요.</p>` : ''}<div class="spacer"></div>`;
+  });
+  html += `</ol>${list.length && !edit ? `<p class="muted small center ctx-hint">왼쪽 <b>시간</b>을 누르면 바로 바꿀 수 있어요. 일정을 ${isDesktop() ? '오른쪽 클릭' : '길게 누르면'} 수정·날짜 옮기기·복제·삭제 메뉴가 나와요.</p>` : ''}<div class="spacer"></div>`;
   el.innerHTML = html;
   S.flash.clear();
 
-  $$('.card', el).forEach((c) => { c.onclick = () => openItem(c.dataset.id); });
+  $$('button.card', el).forEach((c) => { c.onclick = () => openItem(c.dataset.id); });
+  const em = $('#edit-mode', el);
+  if (em) em.onclick = () => { S.editMode = !S.editMode; renderPlan(); };
   const dr = $('#day-route', el);
   if (dr) {
     dr.onclick = () => {
@@ -576,8 +614,93 @@ function renderPlan() {
       window.open(G.directionsLink(pts[0], pts[pts.length - 1], mode, pts.slice(1, -1).slice(0, 8)), '_blank');
     };
   }
-  if (FREE) bindFreeSegs(el);
-  else $$('.seg', el).forEach(fillSegment);
+  // 시간 바로 바꾸기
+  $$('.time-btn', el).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const it = S.items.get(b.dataset.time);
+      if (!it) return;
+      const inp = document.createElement('input');
+      inp.type = 'time';
+      inp.className = 'live time-input';
+      inp.dataset.id = it.id;
+      inp.dataset.f = 'time';
+      inp.value = it.time || '';
+      b.replaceWith(inp);
+      bindLive(inp);
+      inp.focus();
+      try { inp.showPicker?.(); } catch { /* 일부 브라우저는 직접 입력 */ }
+    };
+  });
+  $$('.live', el).forEach(bindLive);
+  $$('.ie-note', el).forEach(autoGrow);
+  $$('[data-move]', el).forEach((b) => { b.onclick = () => moveItem(b.dataset.id, +b.dataset.move); });
+  $$('[data-open]', el).forEach((b) => { b.onclick = () => openItem(b.dataset.open); });
+  $$('[data-del]', el).forEach((b) => { b.onclick = () => deleteItem(b.dataset.del); });
+  if (!edit) {
+    if (FREE) bindFreeSegs(el);
+    else $$('.seg', el).forEach(fillSegment);
+  }
+}
+
+function autoGrow(t) { t.style.height = 'auto'; t.style.height = `${Math.max(t.scrollHeight, 34)}px`; }
+
+// 목록에서 바로 고치는 칸: 쓰는 동안 잠깐 기다렸다가, 칸을 벗어나면 바로 저장
+async function saveLive(inp) {
+  clearTimeout(inp._t);
+  const id = inp.dataset.id;
+  const f = inp.dataset.f;
+  const it = S.items.get(id);
+  if (!it) return;
+  let v = f === 'note' ? inp.value.replace(/\s+$/, '') : inp.value.trim();
+  if (f === 'name' && !v) { inp.value = it.name; return; }
+  v = v === '' ? null : v;
+  if ((it[f] ?? null) === v) return;
+  try {
+    await DB.updateItem(S.tripId, id, { [f]: v }, me);
+    inp.classList.add('saved');
+    setTimeout(() => inp.classList.remove('saved'), 900);
+    if (f === 'day') toast(`'${esc(it.name)}' → ${dayLabel(v)}(으)로 옮겼어요`);
+  } catch (err) { console.error(err); toast('저장하지 못했어요'); }
+}
+function bindLive(inp) {
+  if (inp._bound) return;
+  inp._bound = true;
+  const f = inp.dataset.f;
+  if (f === 'day') { inp.addEventListener('change', () => { saveLive(inp); inp.blur(); }); return; }
+  inp.addEventListener('input', () => {
+    if (f === 'note') autoGrow(inp);
+    clearTimeout(inp._t);
+    inp._t = setTimeout(() => saveLive(inp), f === 'time' ? 1500 : 900);
+  });
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && f !== 'note') { e.preventDefault(); inp.blur(); }
+    if (e.key === 'Escape') { const it = S.items.get(inp.dataset.id); if (it) inp.value = it[f] || ''; clearTimeout(inp._t); inp.blur(); }
+  });
+  inp.addEventListener('blur', () => {
+    saveLive(inp);
+    if (inp.classList.contains('time-input')) S.renderPending = true; // 시간 버튼으로 되돌리기
+  });
+}
+
+// ↑↓: 둘 다 시간이 있으면 시간을 맞바꾸고, 아니면 순서를 맞바꿈
+async function moveItem(id, dir) {
+  const list = itemsOn(S.day);
+  const i = list.findIndex((x) => x.id === id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= list.length) return;
+  const a = list[i];
+  const b = list[j];
+  try {
+    if (a.time && b.time && a.time !== b.time) {
+      await Promise.all([DB.updateItem(S.tripId, a.id, { time: b.time }, me), DB.updateItem(S.tripId, b.id, { time: a.time }, me)]);
+    } else {
+      const oa = a.order || 0;
+      let ob = b.order || 0;
+      if (oa === ob) ob = oa + dir;
+      await Promise.all([DB.updateItem(S.tripId, a.id, { order: ob }, me), DB.updateItem(S.tripId, b.id, { order: oa }, me)]);
+    }
+  } catch { toast('순서를 바꾸지 못했어요'); }
 }
 
 // 무료 모드 이동 구간: 직선거리·예상 도보시간 + 구글지도 길찾기(앱) + 경로 미리보기
@@ -763,39 +886,49 @@ function searchBias() {
 
 function openSearch({ onPick, initial = '', title = '' } = {}) {
   const el = openSheet(`<div class="search">${title ? `<h2 class="sheet-title">${esc(title)}</h2>` : ''}
-      <div class="search-bar"><span>🔍</span><input id="q" type="search" placeholder="장소, 맛집, 호텔 검색" autocomplete="off" enterkeyhint="search"></div>
+      <div class="search-bar gstyle"><span>🔍</span><input id="q" type="search" placeholder="${FREE ? '장소 검색 (한국어·English·日本語)' : '장소, 맛집, 호텔 검색'}" autocomplete="off" enterkeyhint="search"></div>
+      ${FREE ? `<div class="mchips in-sheet">${F.CATS.map(([k, ico, label]) => `<button data-cat="${k}">${ico} ${label}</button>`).join('')}</div>` : ''}
       <ul class="results" id="results"></ul>
       ${onPick ? '' : '<button class="btn block ghost" id="memo-only">✎ 장소 없이 일정/메모만 추가</button>'}
-      ${FREE ? '<p class="muted small center">일본어·영어 이름으로 검색하면 더 잘 찾아요 (예: 東京タワー, Tokyo Tower).<br>지도 화면에서 원하는 곳을 <b>길게 누르면</b> 그 위치를 추가할 수 있어요.</p>' : '<p class="muted small center">지도 화면에서 가게·명소 아이콘을 눌러서도 추가할 수 있어요.</p>'}
+      ${FREE ? '<p class="muted small center">위 버튼으로 일정 장소 근처의 음식점·카페 등을 찾을 수 있어요.<br>🗺 지도 화면에서는 지도를 <b>길게 눌러</b> 그 위치를 추가할 수도 있어요.</p>' : '<p class="muted small center">지도 화면에서 가게·명소 아이콘을 눌러서도 추가할 수 있어요.</p>'}
     </div>`, { className: 'tall' });
   const q = $('#q', el);
   const results = $('#results', el);
   setTimeout(() => q.focus(), 250);
   let seq = 0;
-  const show = (list) => {
-    results.innerHTML = list.map((r) => `<li><button data-id="${esc(r.placeId)}"><b>${esc(r.main)}</b><span class="muted">${esc(r.secondary)}</span></button></li>`).join('');
-    $$('button', results).forEach((b) => {
-      b.onclick = () => {
-        const target = FREE ? F.fromResult(b.dataset.id) : b.dataset.id;
-        if (onPick) onPick(target);
-        else if (FREE) openPlaceFree(target);
-        else openPlace({ placeId: target });
-      };
-    });
+  const pick = (target) => {
+    if (FREE && target) F.addRecent(target);
+    if (onPick) onPick(target);
+    else if (FREE) openPlaceFree(target);
+    else openPlace({ placeId: target });
+  };
+  const show = (list, { head = '', recent = false } = {}) => {
+    results.innerHTML = (head ? `<li class="rhead">${head}</li>` : '')
+      + list.map((r) => `<li>${FREE ? resultRow(r, { recent }) : `<button data-rid="${esc(r.placeId)}"><b>${esc(r.main)}</b><span class="muted">${esc(r.secondary)}</span></button>`}</li>`).join('');
+    $$('[data-rid]', results).forEach((b) => { b.onclick = () => pick(FREE ? F.fromResult(b.dataset.rid) : b.dataset.rid); });
+    const rc = $('#rclear', results);
+    if (rc) rc.onclick = () => { F.clearRecents(); results.innerHTML = ''; };
+  };
+  const showRecent = () => {
+    if (!FREE) { results.innerHTML = ''; return; }
+    const rec = F.recents();
+    rec.forEach(F.keep);
+    if (rec.length) show(rec, { head: '<span>최근 검색</span><button class="link" id="rclear">기록 지우기</button>', recent: true });
+    else results.innerHTML = '';
   };
   const run = debounce(async (text, full) => {
     const my = ++seq;
-    if (text.length < 2) { results.innerHTML = ''; return; }
+    if (text.length < 2) { if (!text) showRecent(); return; }
     results.innerHTML = '<li class="muted pad">검색 중…</li>';
     try {
       let list;
-      if (FREE) list = await F.search(text, searchBias());
+      if (FREE) list = await F.search(text, searchBias(), { full });
       else {
         list = full ? await G.textSearch(text, searchBias()) : await G.autocomplete(text, searchBias());
         if (!list.length && !full) list = await G.textSearch(text, searchBias());
       }
       if (my !== seq) return;
-      if (!list.length) { results.innerHTML = '<li class="muted pad">검색 결과가 없어요</li>'; return; }
+      if (!list.length) { results.innerHTML = `<li class="muted pad">검색 결과가 없어요${FREE ? '<br><small>다른 언어 이름으로도 찾아보세요 (예: Tokyo Tower, 東京タワー)</small>' : ''}</li>`; return; }
       show(list);
     } catch (err) {
       if (my !== seq) return;
@@ -804,8 +937,25 @@ function openSearch({ onPick, initial = '', title = '' } = {}) {
   }, 400);
   q.oninput = () => run(q.value.trim(), false);
   q.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); run(q.value.trim(), true); q.blur(); } };
+  if (FREE) {
+    $$('.mchips.in-sheet button', el).forEach((b) => {
+      b.onclick = async () => {
+        $$('.mchips.in-sheet button', el).forEach((x) => x.classList.toggle('on', x === b));
+        const c = searchBias() || { lat: 35.6812, lng: 139.7671 };
+        const cat = F.CATS.find((x) => x[0] === b.dataset.cat);
+        const my = ++seq;
+        results.innerHTML = `<li class="muted pad">주변 ${cat[2]} 찾는 중…</li>`;
+        try {
+          const list = await F.nearby(cat[0], { s: c.lat - 0.012, w: c.lng - 0.015, n: c.lat + 0.012, e: c.lng + 0.015 }, c);
+          if (my !== seq) return;
+          if (!list.length) { results.innerHTML = `<li class="muted pad">근처에서 ${cat[2]}을(를) 찾지 못했어요</li>`; return; }
+          show(list, { head: `<span>${map ? '지도 중심' : '일정 장소'} 근처 ${cat[1]} ${cat[2]} ${list.length}곳</span>` });
+        } catch (err) { if (my === seq) results.innerHTML = `<li class="error pad">주변 검색 실패: ${esc(err.message)}</li>`; }
+      };
+    });
+  }
   if (!onPick) $('#memo-only', el).onclick = () => openMemo();
-  if (initial) { q.value = initial; run(initial, true); }
+  if (initial) { q.value = initial; run(initial, true); } else showRecent();
 }
 
 function dayOptions(selected) {
@@ -1568,35 +1718,116 @@ function openMapHelp() {
   </div>`);
 }
 
-// ---------- 무료 모드 지도 (OpenStreetMap + Leaflet) ----------
-let lfLayer = null;
-function initLeaflet() {
+// ---------- 무료 모드 지도 (MapLibre + OpenFreeMap: 지도 글자를 한국어/영어/일본어로) ----------
+let ml = null;
+let mlMarkers = [];
+let hitMarkers = [];
+let selMarker = null;
+let lastAddAt = 0;
+const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+const EMPTY_FC = { type: 'FeatureCollection', features: [] };
+
+function labelExpr(lang) {
+  const g = (k) => ['get', k];
+  if (lang === 'ko') return ['coalesce', g('name:ko'), g('name:en'), g('name_en'), g('name')];
+  if (lang === 'en') return ['coalesce', g('name:en'), g('name_en'), g('name:latin'), g('name')];
+  return ['coalesce', g('name:ja'), g('name:nonlatin'), g('name')];
+}
+function applyMapLang() {
+  if (!map?.getStyle) return;
+  const style = map.getStyle();
+  if (!style?.layers) return;
+  for (const layer of style.layers) {
+    if (layer.type !== 'symbol') continue;
+    const tf = layer.layout?.['text-field'];
+    if (!tf || !JSON.stringify(tf).includes('name')) continue;
+    map.setLayoutProperty(layer.id, 'text-field', labelExpr(F.getLang()));
+  }
+}
+function setMapLang(lang) {
+  F.setLang(lang);
+  applyMapLang();
+  $$('.langseg button').forEach((b) => b.classList.toggle('on', b.dataset.lang === lang));
+  toast(`지도 글자: ${{ ko: '한국어 (없으면 영어)', en: 'English', ja: '日本語 (현지 표기)' }[lang]}`, { ms: 2000 });
+}
+
+async function initFreeMap() {
   const mapEl = $('#map');
   if (!mapEl) { mapInitStarted = false; return; }
+  mapMessage('<div class="map-msg">지도 불러오는 중…</div>');
+  try {
+    if (!ml) {
+      const [mod] = await Promise.all([import('maplibre-gl'), import('maplibre-gl/dist/maplibre-gl.css')]);
+      ml = mod.default || mod;
+    }
+  } catch (err) {
+    mapInitStarted = false;
+    mapMessage(`<div class="map-msg">지도를 불러오지 못했어요<br><small>${esc(err.message)}</small></div>`);
+    return;
+  }
+  if (!$('#map')) { mapInitStarted = false; return; }
   const c = searchBias() || { lat: 35.6812, lng: 139.7671 };
-  map = L.map(mapEl, { zoomControl: isDesktop(), attributionControl: true }).setView([c.lat, c.lng], 13);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>',
-  }).addTo(map);
-  lfLayer = L.layerGroup().addTo(map);
-  // 지도를 길게 누르거나(휴대폰) 오른쪽 클릭(컴퓨터)하면 그 위치를 일정에 추가
-  map.on('contextmenu', async (e) => {
-    const { lat, lng } = e.latlng;
-    toast('이 위치 정보를 찾는 중…', { ms: 1500 });
-    try { openPlaceFree(await F.reverse(lat, lng)); } catch (err) { toast(esc(err.message)); }
+  map = new ml.Map({
+    container: mapEl, style: STYLE_URL, center: [c.lng, c.lat], zoom: 13,
+    attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false, touchPitch: false,
   });
+  if (import.meta.env.DEV) window.__tpMap = map;
+  map.touchZoomRotate.disableRotation();
+  if (isDesktop()) map.addControl(new ml.NavigationControl({ showCompass: false }), 'bottom-right');
+  map.on('load', () => {
+    applyMapLang();
+    map.addSource('dayline', { type: 'geojson', data: EMPTY_FC });
+    map.addLayer({ id: 'dayline', type: 'line', source: 'dayline', layout: { 'line-cap': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 3, 'line-opacity': 0.85, 'line-dasharray': [2, 2] } });
+    mapMessage('');
+    renderMap(true);
+  });
+  map.on('error', (e) => console.warn('map', e?.error?.message || e));
+  // 컴퓨터: 오른쪽 클릭 / 휴대폰: 길게 누르기 → 그 위치 정보 카드
+  const onMarker = (ev) => ev?.target?.closest?.('.maplibregl-marker');
+  map.on('contextmenu', (e) => { if (!onMarker(e.originalEvent)) pickPoint(e.lngLat); });
+  let lp = null;
+  const cancel = () => { clearTimeout(lp); lp = null; };
+  map.on('touchstart', (e) => {
+    cancel();
+    if (e.originalEvent.touches?.length !== 1 || onMarker(e.originalEvent)) return;
+    const ll = e.lngLat;
+    lp = setTimeout(() => { lp = null; navigator.vibrate?.(15); pickPoint(ll); }, 600);
+  });
+  ['touchend', 'touchcancel', 'movestart', 'zoomstart'].forEach((ev) => map.on(ev, cancel));
+  map.on('click', (e) => { if (!onMarker(e.originalEvent)) closeMapPanel(); });
+  map.on('moveend', () => { const r = $('#research'); if (r) r.hidden = !S.mapCat; });
   mapMessage('');
   const hint = $('#map-hint');
   if (hint) hint.hidden = false;
-  setTimeout(() => { map?.invalidateSize(); renderMap(true); }, 60);
+  setupMapSearch();
+  setTimeout(() => map?.resize(), 60);
 }
 
-function renderLeaflet(refit) {
-  if (!map || !lfLayer) return;
-  lfLayer.clearLayers();
+async function pickPoint(ll) {
+  if (Date.now() - lastAddAt < 1000) return;
+  lastAddAt = Date.now();
+  showSelPin({ lat: ll.lat, lng: ll.lng });
+  toast('이 위치 정보를 찾는 중…', { ms: 1500 });
+  try { showPlaceCard(await F.reverse(ll.lat, ll.lng)); } catch (err) { toast(esc(err.message)); }
+}
+
+function pinWrap(inner, ctx, title, onClick) {
+  const w = document.createElement('div');
+  w.className = 'mpin';
+  if (ctx) w.dataset.ctx = ctx;
+  if (title) w.title = title;
+  w.appendChild(inner);
+  w.addEventListener('click', (e) => { e.stopPropagation(); onClick?.(); });
+  return w;
+}
+
+function renderFreeMap(refit) {
+  if (!map || !ml) return;
+  mlMarkers.forEach((m) => m.remove());
+  mlMarkers = [];
   const sets = S.showAllOnMap ? [...tripDays().map((d) => [d, itemsOn(d)]), ['inbox', itemsOn('inbox')]] : [[S.day, itemsOn(S.day)]];
   const pts = [];
+  const lines = [];
   for (const [day, list] of sets) {
     const focus = day === S.day;
     let n = 0;
@@ -1604,43 +1835,208 @@ function renderLeaflet(refit) {
     for (const it of list) {
       if (it.lat == null) continue;
       n++;
-      path.push([it.lat, it.lng]);
-      const label = day === 'inbox' ? '•' : String(n);
-      const size = focus ? 30 : 22;
-      const icon = L.divIcon({ className: '', html: pinEl(label, dayColor(day), !focus).outerHTML, iconSize: [size, size], iconAnchor: [size / 2, size] });
-      L.marker([it.lat, it.lng], { icon, title: it.name, zIndexOffset: focus ? 1000 : 0 })
-        .on('click', () => openItem(it.id))
-        .on('contextmenu', (ev) => { L.DomEvent.stop(ev); const oe = ev.originalEvent; showCtx(`item:${it.id}`, oe.clientX, oe.clientY); })
-        .addTo(lfLayer);
-      if (focus || S.showAllOnMap) pts.push([it.lat, it.lng]);
+      path.push([it.lng, it.lat]);
+      const el = pinWrap(pinEl(day === 'inbox' ? '•' : String(n), dayColor(day), !focus), `item:${it.id}`, it.name, () => openItem(it.id));
+      el.style.zIndex = focus ? 3 : 1;
+      mlMarkers.push(new ml.Marker({ element: el, anchor: 'bottom' }).setLngLat([it.lng, it.lat]).addTo(map));
+      if (focus || S.showAllOnMap) pts.push([it.lng, it.lat]);
     }
-    if (day !== 'inbox' && focus && path.length >= 2) {
-      L.polyline(path, { color: dayColor(day), weight: 3, opacity: 0.8, dashArray: '6 8' }).addTo(lfLayer);
-    }
+    if (day !== 'inbox' && focus && path.length >= 2) lines.push({ type: 'Feature', properties: { color: dayColor(day) }, geometry: { type: 'LineString', coordinates: path } });
   }
-  // 쇼핑 탭에서는 살 곳을 🛍 핀으로
   if (S.day === 'shop') {
     for (const x of S.shop.values()) {
       if (x.lat == null) continue;
-      const icon = L.divIcon({ className: '', html: pinEl('🛍', x.done ? '#94a3b8' : '#0d9488', false).outerHTML, iconSize: [30, 30], iconAnchor: [15, 30] });
-      L.marker([x.lat, x.lng], { icon, title: `${x.name} · ${x.placeName}`, zIndexOffset: 1000 })
-        .on('click', () => openShopItem(x.id))
-        .on('contextmenu', (ev) => { L.DomEvent.stop(ev); const oe = ev.originalEvent; showCtx(`shop:${x.id}`, oe.clientX, oe.clientY); })
-        .addTo(lfLayer);
-      pts.push([x.lat, x.lng]);
+      const el = pinWrap(pinEl('🛍', x.done ? '#94a3b8' : '#0d9488', false), `shop:${x.id}`, `${x.name} · ${x.placeName}`, () => openShopItem(x.id));
+      el.style.zIndex = 3;
+      mlMarkers.push(new ml.Marker({ element: el, anchor: 'bottom' }).setLngLat([x.lng, x.lat]).addTo(map));
+      pts.push([x.lng, x.lat]);
     }
   }
+  map.getSource('dayline')?.setData({ type: 'FeatureCollection', features: lines });
   const key = `${S.day}|${S.showAllOnMap}|${pts.length}`;
   if ((refit || key !== lastFitKey) && pts.length) {
     lastFitKey = key;
-    if (pts.length === 1) map.setView(pts[0], 15); else map.fitBounds(pts, { padding: [50, 50] });
+    if (pts.length === 1) map.easeTo({ center: pts[0], zoom: 15 });
+    else {
+      const b = new ml.LngLatBounds(pts[0], pts[0]);
+      pts.forEach((p) => b.extend(p));
+      map.fitBounds(b, { padding: { top: 140, bottom: 60, left: 50, right: 50 }, maxZoom: 16, duration: 500 });
+    }
   }
+}
+
+// ---------- 지도 위 검색 (구글지도처럼) ----------
+function fmtKm(m) { return m == null ? '' : m < 1000 ? `${Math.round(m / 10) * 10}m` : `${(m / 1000).toFixed(m < 10000 ? 1 : 0)}km`; }
+function resultRow(r, { recent = false } = {}) {
+  return `<button class="rrow" data-rid="${esc(r.id)}">
+    <span class="rico">${recent ? '🕘' : esc(r.icon || '📍')}</span>
+    <span class="rtxt"><b>${esc(r.main || r.name)}</b><small>${esc([r.category, r.secondary || r.address].filter(Boolean).join(' · '))}</small></span>
+    ${r.dist != null ? `<span class="rdist">${fmtKm(r.dist)}</span>` : ''}
+  </button>`;
+}
+function tripPlaceMatches(p) {
+  return [...S.items.values()].filter((i) => i.lat != null && F.distance(i, p) < 80 && (i.name.includes(p.name) || p.name.includes(i.name)));
+}
+
+function closeMapPanel() { const pn = $('#mpanel'); if (pn) pn.hidden = true; }
+function openMapPanel(html) {
+  const pn = $('#mpanel');
+  if (!pn) return null;
+  pn.innerHTML = html;
+  pn.hidden = false;
+  $$('[data-rid]', pn).forEach((b) => { b.onclick = () => { const p = F.fromResult(b.dataset.rid); if (p) selectPlace(p); }; });
+  return pn;
+}
+function showRecents() {
+  const rec = F.recents();
+  rec.forEach(F.keep);
+  const mine = [...S.items.values()].filter((i) => i.lat != null).slice(0, 0);
+  if (!rec.length && !mine.length) { openMapPanel('<p class="rempty">장소 이름을 입력해 보세요<br><small>한국어·영어·일본어 이름 모두 검색돼요 (예: 도쿄타워, Tokyo Tower, 東京タワー)</small></p>'); return; }
+  const pn = openMapPanel(`<div class="rhead"><span>최근 검색</span><button class="link" id="rclear">기록 지우기</button></div>${rec.map((r) => resultRow(r, { recent: true })).join('')}`);
+  const rc = pn && $('#rclear', pn);
+  if (rc) rc.onclick = () => { F.clearRecents(); showRecents(); };
+}
+
+function showSelPin(p) {
+  selMarker?.remove();
+  const el = document.createElement('div');
+  el.className = 'selpin';
+  el.innerHTML = '<svg viewBox="0 0 24 34" width="30" height="42"><path d="M12 0C5.4 0 0 5.3 0 11.9 0 20.8 12 34 12 34s12-13.2 12-22.1C24 5.3 18.6 0 12 0z" fill="#ea4335"/><circle cx="12" cy="12" r="4.6" fill="#a50e0e"/></svg>';
+  selMarker = new ml.Marker({ element: el, anchor: 'bottom' }).setLngLat([p.lng, p.lat]).addTo(map);
+}
+function clearHits() { hitMarkers.forEach((m) => m.remove()); hitMarkers = []; }
+
+function selectPlace(p, { fly = true } = {}) {
+  if (!map) return;
+  F.addRecent(p);
+  closeMapPanel();
+  const q = $('#mq');
+  if (q) { q.value = p.name; q.blur(); $('#mq-clear').hidden = false; }
+  showSelPin(p);
+  if (fly) map.flyTo({ center: [p.lng, p.lat], zoom: Math.max(map.getZoom(), 16), offset: [0, isDesktop() ? 0 : -60], duration: 700 });
+  showPlaceCard(p);
+}
+
+function showPlaceCard(p) {
+  const card = $('#pcard');
+  if (!card) return;
+  const bias = searchBias();
+  const d = p.dist ?? (bias ? F.distance(bias, p) : null);
+  const existing = tripPlaceMatches(p);
+  $('#map-hint')?.setAttribute('hidden', '');
+  card.innerHTML = `<button class="pcard-x" aria-label="닫기">✕</button>
+    <div class="pcard-main">
+      <span class="rico big">${esc(p.icon || '📍')}</span>
+      <div class="rtxt"><b>${esc(p.name)}</b>
+        <small>${esc([p.category, d != null ? `지도 중심에서 ${fmtKm(d)}` : ''].filter(Boolean).join(' · '))}</small>
+        ${p.address ? `<small>${esc(p.address)}</small>` : ''}</div>
+    </div>
+    ${existing.length ? `<p class="pcard-info">이미 일정에 있어요: ${existing.map((i) => `<button class="link" data-open="${i.id}">${dayLabel(i.day)}${i.time ? ` ${esc(i.time)}` : ''}</button>`).join(', ')}</p>` : ''}
+    <div class="pcard-actions">
+      <button class="btn primary" data-a="add">＋ 일정에 추가</button>
+      <a class="btn" href="${esc(F.googlePlaceUrl(p))}" target="_blank" rel="noopener">⭐ 평점·리뷰</a>
+      <a class="btn" href="${esc(G.directionsLink(null, p, 'TRANSIT'))}" target="_blank" rel="noopener">🚇 길찾기</a>
+    </div>`;
+  card.hidden = false;
+  $('.pcard-x', card).onclick = () => { card.hidden = true; selMarker?.remove(); selMarker = null; };
+  $('[data-a=add]', card).onclick = () => openPlaceFree(p);
+  $$('[data-open]', card).forEach((b) => { b.onclick = () => openItem(b.dataset.open); });
+}
+
+async function runNearby(catKey) {
+  if (!map) return;
+  const chips = $$('#mchips button');
+  if (S.mapCat === catKey) { // 같은 칩을 다시 누르면 끄기
+    S.mapCat = null; clearHits(); closeMapPanel();
+    chips.forEach((b) => b.classList.remove('on'));
+    $('#research').hidden = true;
+    return;
+  }
+  S.mapCat = catKey;
+  chips.forEach((b) => b.classList.toggle('on', b.dataset.cat === catKey));
+  $('#research').hidden = true;
+  if (map.getZoom() < 13) { toast('지도를 조금 더 확대한 뒤 눌러주세요 (주변만 찾아요)'); map.easeTo({ zoom: 14 }); return; }
+  const b = map.getBounds();
+  const c = map.getCenter();
+  const cat = F.CATS.find((x) => x[0] === catKey);
+  openMapPanel(`<p class="rempty">주변 ${cat[2]} 찾는 중…</p>`);
+  try {
+    const list = await F.nearby(catKey, { s: b.getSouth(), w: b.getWest(), n: b.getNorth(), e: b.getEast() }, { lat: c.lat, lng: c.lng });
+    if (S.mapCat !== catKey) return;
+    clearHits();
+    for (const p of list) {
+      const el = document.createElement('button');
+      el.className = 'hitpin';
+      el.title = p.name;
+      el.textContent = p.icon || cat[1];
+      el.addEventListener('click', (e) => { e.stopPropagation(); selectPlace(p, { fly: false }); });
+      hitMarkers.push(new ml.Marker({ element: el }).setLngLat([p.lng, p.lat]).addTo(map));
+    }
+    if (!list.length) { openMapPanel(`<p class="rempty">이 지역에서 ${cat[2]}을(를) 찾지 못했어요.<br><small>지도를 옮긴 뒤 다시 눌러보세요.</small></p>`); return; }
+    openMapPanel(`<div class="rhead"><span>이 지역 ${cat[1]} ${cat[2]} ${list.length}곳</span><button class="link" id="rhide">지도만 보기</button></div>${list.map((r) => resultRow(r)).join('')}`);
+    $('#rhide').onclick = closeMapPanel;
+  } catch (err) {
+    if (S.mapCat === catKey) openMapPanel(`<p class="rempty error">주변 검색 실패: ${esc(err.message)}</p>`);
+  }
+}
+
+let mapSearchReady = false;
+function setupMapSearch() {
+  const q = $('#mq');
+  if (!q || mapSearchReady) return;
+  mapSearchReady = true;
+  let seq = 0;
+  const run = debounce(async (text, full) => {
+    const my = ++seq;
+    if (text.length < 2) { if (!text) showRecents(); return; }
+    openMapPanel('<p class="rempty">검색 중…</p>');
+    try {
+      const list = await F.search(text, searchBias(), { full });
+      if (my !== seq) return;
+      if (!list.length) { openMapPanel('<p class="rempty">검색 결과가 없어요<br><small>다른 언어 이름으로도 찾아보세요 (예: 영어·일본어)</small></p>'); return; }
+      openMapPanel(list.map((r) => resultRow(r)).join(''));
+    } catch (err) {
+      if (my === seq) openMapPanel(`<p class="rempty error">검색 실패: ${esc(err.message)}</p>`);
+    }
+  }, 450);
+  q.addEventListener('focus', () => { if (!q.value.trim()) showRecents(); else run(q.value.trim(), false); });
+  q.addEventListener('input', () => { $('#mq-clear').hidden = !q.value; run(q.value.trim(), false); });
+  q.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); run(q.value.trim(), true); }
+    if (e.key === 'Escape') { closeMapPanel(); q.blur(); }
+  });
+  $('#mq-clear').onclick = () => { q.value = ''; $('#mq-clear').hidden = true; $('#pcard').hidden = true; selMarker?.remove(); selMarker = null; q.focus(); showRecents(); };
+  $('#mq-go').onclick = () => run(q.value.trim(), true);
+  $$('#mchips button').forEach((b) => { b.onclick = () => runNearby(b.dataset.cat); });
+  $('#research').onclick = () => { const k = S.mapCat; S.mapCat = null; runNearby(k); };
+  $$('.langseg button').forEach((b) => { b.onclick = () => setMapLang(b.dataset.lang); });
+}
+
+function mapSearchMarkup() {
+  if (!FREE) return '';
+  const lang = F.getLang();
+  return `<div class="msearch" id="msearch">
+      <div class="msearch-bar">
+        <span class="msearch-ico">🔍</span>
+        <input id="mq" type="search" placeholder="장소 검색 (한국어·English·日本語)" autocomplete="off" enterkeyhint="search">
+        <button id="mq-clear" aria-label="지우기" hidden>✕</button>
+        <button id="mq-go" class="msearch-go" aria-label="검색">검색</button>
+      </div>
+      <div class="msearch-panel" id="mpanel" hidden></div>
+      <div class="mchips" id="mchips">${F.CATS.map(([k, ico, label]) => `<button data-cat="${k}">${ico} ${label}</button>`).join('')}</div>
+      <div class="map-tools">
+        <label class="map-toggle"><input type="checkbox" id="all-days"> 모든 날짜</label>
+        <div class="langseg" title="지도 글자 언어">${F.LANGS.map(([k, l]) => `<button data-lang="${k}" class="${k === lang ? 'on' : ''}">${l}</button>`).join('')}</div>
+      </div>
+    </div>
+    <button class="research" id="research" hidden>🔄 이 지역 다시 검색</button>
+    <div class="pcard" id="pcard" hidden></div>`;
 }
 
 async function initMap() {
   if (mapInitStarted) return;
   mapInitStarted = true;
-  if (FREE) { initLeaflet(); return; }
+  if (FREE) { initFreeMap(); return; }
   if (!G.mapsConfigured) {
     mapMessage(`<div class="map-msg">🗺 <b>지도 기능이 아직 꺼져 있어요</b><br>
       <small>일정·메모·쇼핑 목록은 지금도 그대로 쓸 수 있어요.<br>장소마다 '구글지도' 버튼으로 앱에서 볼 수도 있어요.</small><br>
@@ -1684,7 +2080,8 @@ async function initMap() {
 function destroyMap() {
   if (FREE) {
     try { map?.remove(); } catch { /* ignore */ }
-    map = null; lfLayer = null; mapInitStarted = false; lastFitKey = '';
+    map = null; mlMarkers = []; hitMarkers = []; selMarker = null; mapSearchReady = false; S.mapCat = null;
+    mapInitStarted = false; lastFitKey = '';
     return;
   }
   markers.forEach((m) => { m.map = null; });
@@ -1703,7 +2100,7 @@ function pinEl(label, color, small) {
 }
 
 function renderMap(refit) {
-  if (FREE) { renderLeaflet(refit); return; }
+  if (FREE) { renderFreeMap(refit); return; }
   if (!map || !window.google?.maps?.marker) return;
   const { AdvancedMarkerElement } = google.maps.marker;
   markers.forEach((m) => { m.map = null; });
@@ -1766,7 +2163,7 @@ function renderMap(refit) {
 
 function focusOnMap(item) {
   if (!map || item.lat == null) return;
-  if (FREE) { map.panTo([item.lat, item.lng]); return; }
+  if (FREE) { map.easeTo({ center: [item.lng, item.lat] }); return; }
   map.panTo({ lat: item.lat, lng: item.lng });
 }
 
