@@ -667,7 +667,7 @@ function openSearch() {
       if (my !== seq) return;
       results.innerHTML = `<li class="error pad">검색 실패: ${esc(err.message)}</li>`;
     }
-  }, 250);
+  }, 400);
   q.oninput = () => run(q.value.trim(), false);
   q.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); run(q.value.trim(), true); q.blur(); } };
   $('#memo-only', el).onclick = () => openMemo();
@@ -727,8 +727,19 @@ function openMemo() {
   f.onsubmit = (e) => { e.preventDefault(); const d = readForm(f); if (d.name) saveNew(d); };
 }
 
+function photoFigure(ph) {
+  return `<figure><img src="${G.photoUrl(ph.name, 700)}" alt="">${ph.author ? `<figcaption>${ph.authorUri ? `<a href="${esc(ph.authorUri)}" target="_blank" rel="noopener">${esc(ph.author)}</a>` : esc(ph.author)}</figcaption>` : ''}</figure>`;
+}
+// 사진은 무료 사용량이 적어서 처음엔 1장만, 나머지는 눌렀을 때만 불러옴
+function bindMorePhotos(root, p) {
+  const btn = root.querySelector('.more-photos');
+  if (!btn) return;
+  btn.onclick = () => {
+    btn.closest('.photos').innerHTML = p.photos.map(photoFigure).join('');
+  };
+}
 function placeHeader(p) {
-  return `${p.photos?.length ? `<div class="photos">${p.photos.map((ph, i) => `<figure><img loading="${i < 2 ? 'eager' : 'lazy'}" src="${G.photoUrl(ph.name, 700)}" alt="">${ph.author ? `<figcaption>${ph.authorUri ? `<a href="${esc(ph.authorUri)}" target="_blank" rel="noopener">${esc(ph.author)}</a>` : esc(ph.author)}</figcaption>` : ''}</figure>`).join('')}</div>` : ''}
+  return `${p.photos?.length ? `<div class="photos">${photoFigure(p.photos[0])}${p.photos.length > 1 ? `<button type="button" class="more-photos">사진 ${p.photos.length - 1}장 더 보기</button>` : ''}</div>` : ''}
     <div class="place-head">
       <h2>${esc(p.name)}</h2>
       <div class="meta">${p.rating != null ? `<span class="rating big"><span class="star">★</span> ${p.rating.toFixed(1)}</span> <span class="stars">${stars(p.rating)}</span> <span class="muted">리뷰 ${Number(p.userRatingCount || 0).toLocaleString()}개</span>` : '<span class="muted">평점 정보 없음</span>'}</div>
@@ -777,6 +788,7 @@ async function openPlace({ placeId }) {
     ${itemForm({}, { isNew: true })}
     ${placeExtras(p)}`;
   bindReviewClamp(el);
+  bindMorePhotos(el, p);
   $$('[data-open]', el).forEach((b) => { b.onclick = () => { closeAllSheets(); setTimeout(() => openItem(b.dataset.open), 300); }; });
   const f = $('form', el);
   f.onsubmit = (e) => {
@@ -850,6 +862,7 @@ async function openItem(id) {
     const p = await G.placeDetails(item.placeId);
     if (!el.isConnected) return;
     $('#ph', content).innerHTML = placeHeader(p);
+    bindMorePhotos($('#ph', content), p);
     $('#extras', content).innerHTML = placeExtras(p);
     bindReviewClamp(content);
     // 평점이 바뀌었으면 목록에 보이는 값도 최신으로

@@ -70,12 +70,27 @@ echo "SITE_ID=$SITE" >> "$GITHUB_ENV"
 endgroup
 
 # ---------------------------------------------------------------
-group "5) Google Maps API 키"
-if [ -n "${MAPS_API_KEY:-}" ]; then
+group "5) 지도 API 하루 한도 설정 (요금 방지)"
+CAPS_OK=0
+if [ -z "${MAPS_DISABLED:-}" ]; then
+  if bash scripts/cap-quotas.sh "$P"; then
+    CAPS_OK=1
+    echo "모든 지도 API에 하루 한도 적용 완료"
+  elif [ "${ALLOW_UNCAPPED:-}" = "1" ]; then
+    warn "하루 한도 일부 실패" "ALLOW_UNCAPPED=1 이라 지도 기능을 켭니다. 요금 방지가 완전하지 않을 수 있어요."
+    CAPS_OK=1
+  else
+    warn "하루 한도 설정 실패 → 지도 기능 끔" "요금이 생길 수 있는 상태라 지도 기능을 켜지 않았어요. Actions 실행 요약의 표를 확인하고, README '문제 해결'의 수동 한도 설정을 하거나 이 메시지를 Claude에게 보여주세요."
+  fi
+fi
+endgroup
+
+group "6) Google Maps API 키"
+if [ -n "${MAPS_DISABLED:-}" ] || [ "$CAPS_OK" != 1 ]; then
+  echo "지도 기능을 켜지 않습니다. (API 꺼짐 또는 한도 미적용)"
+elif [ -n "${MAPS_API_KEY:-}" ]; then
   echo "GitHub Secret의 MAPS_API_KEY 사용"
   echo "VITE_MAPS_API_KEY=$MAPS_API_KEY" >> "$GITHUB_ENV"
-elif [ -n "${MAPS_DISABLED:-}" ]; then
-  echo "지도 API가 꺼져 있어 키를 만들지 않습니다."
 else
   REFERRERS="https://$SITE.web.app/*,https://$SITE.firebaseapp.com/*,http://localhost:5173/*,http://127.0.0.1:5173/*"
   if [ -n "${EXTRA_REFERRERS:-}" ]; then REFERRERS="$REFERRERS,$EXTRA_REFERRERS"; fi

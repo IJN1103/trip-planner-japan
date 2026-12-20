@@ -43,7 +43,9 @@ async function gfetch(url, { method = 'GET', body, fieldMask } = {}) {
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const msg = json?.error?.message || `HTTP ${res.status}`;
+    const msg = res.status === 429
+      ? '오늘 무료 사용량을 다 썼어요 (요금 방지 한도). 내일 다시 이용하거나 구글지도 앱에서 확인해 주세요.'
+      : (json?.error?.message || `HTTP ${res.status}`);
     const err = new Error(msg);
     err.status = res.status;
     throw err;
@@ -123,7 +125,7 @@ export async function placeDetails(placeId, { fresh = false } = {}) {
     businessStatus: p.businessStatus || null,
     openNow: p.currentOpeningHours?.openNow ?? p.regularOpeningHours?.openNow ?? null,
     hours: p.regularOpeningHours?.weekdayDescriptions || [],
-    photos: (p.photos || []).slice(0, 8).map((ph) => ({
+    photos: (p.photos || []).slice(0, 6).map((ph) => ({
       name: ph.name,
       author: ph.authorAttributions?.[0]?.displayName || '',
       authorUri: ph.authorAttributions?.[0]?.uri || '',
@@ -155,6 +157,25 @@ const ROUTE_FIELDS = [
 ].join(',');
 
 const routeCache = new Map();
+const ROUTE_TTL = 6 * 60 * 60 * 1000; // 같은 구간은 6시간 동안 다시 계산하지 않음 (무료 사용량 절약)
+
+function readStoredRoute(key) {
+  try {
+    const all = JSON.parse(localStorage.getItem('tp.routes') || '{}');
+    const hit = all[key];
+    if (hit && Date.now() - hit.at < ROUTE_TTL) return hit.r;
+  } catch { /* ignore */ }
+  return undefined;
+}
+function storeRoute(key, r) {
+  try {
+    const all = JSON.parse(localStorage.getItem('tp.routes') || '{}');
+    const now = Date.now();
+    for (const k of Object.keys(all)) if (now - all[k].at > ROUTE_TTL) delete all[k];
+    all[key] = { at: now, r };
+    localStorage.setItem('tp.routes', JSON.stringify(all));
+  } catch { /* 저장 공간 부족 등은 무시 */ }
+}
 
 function waypoint(p) {
   if (p.lat != null && p.lng != null) return { location: { latLng: { latitude: p.lat, longitude: p.lng } } };
@@ -165,7 +186,13 @@ function waypoint(p) {
 export function computeRoute(from, to, mode, departure) {
   const key = `${from.lat},${from.lng}|${to.lat},${to.lng}|${mode}|${departure ? departure.toISOString().slice(0, 13) : ''}`;
   const cached = routeCache.get(key);
-  if (cached && Date.now() - cached.at < 3 * 60 * 60 * 1000) return cached.promise;
+  if (cached && Date.now() - cached.at < ROUTE_TTL) return cached.promise;
+  const stored = readStoredRoute(key);
+  if (stored !== undefined) {
+    const promise = Promise.resolve(stored);
+    routeCache.set(key, { at: Date.now(), promise });
+    return promise;
+  }
   const body = {
     origin: waypoint(from), destination: waypoint(to),
     travelMode: mode, languageCode: LANG, units: 'METRIC',
@@ -173,7 +200,7 @@ export function computeRoute(from, to, mode, departure) {
   if (departure) body.departureTime = departure.toISOString();
   const promise = gfetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
     method: 'POST', body, fieldMask: ROUTE_FIELDS,
-  }).then((json) => parseRoute(json.routes?.[0], mode))
+  }).then((json) => { const r = parseRoute(json.routes?.[0], mode); storeRoute(key, r); return r; })
     .catch((e) => {
       routeCache.delete(key);
       // 출발 시각 때문에 실패하면 현재 시각 기준으로 재시도

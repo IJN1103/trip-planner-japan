@@ -39,6 +39,8 @@ jobs:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
 
       - uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: beta
 
       - name: Install
         run: |
@@ -51,6 +53,7 @@ jobs:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
           FIRESTORE_LOCATION: ${{ vars.FIRESTORE_LOCATION || 'asia-northeast3' }}
           EXTRA_REFERRERS: ${{ vars.EXTRA_REFERRERS }}
+          ALLOW_UNCAPPED: ${{ vars.ALLOW_UNCAPPED }}
         run: bash scripts/bootstrap.sh
 
       - name: Build
