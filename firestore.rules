@@ -1,0 +1,74 @@
+rules_version = '2';
+
+// 로그인 없이 "여행 링크"를 아는 사람만 읽고 쓸 수 있는 구조입니다.
+// - 여행 ID는 추측 불가능한 무작위 20자 문자열이며, 여행 목록 조회(list)는 막혀 있습니다.
+// - 이 파일은 GitHub에 push하면 GitHub Actions가 자동으로 Firebase에 배포합니다.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isStr(v, maxLen) {
+      return v is string && v.size() <= maxLen;
+    }
+    function optStr(data, key, maxLen) {
+      return !(key in data) || data[key] == null || isStr(data[key], maxLen);
+    }
+    function optNum(data, key) {
+      return !(key in data) || data[key] == null || data[key] is number;
+    }
+
+    function validTrip(d) {
+      return d.keys().hasOnly(['title', 'startDate', 'endDate', 'createdAt', 'updatedAt', 'updatedBy'])
+        && isStr(d.title, 100) && d.title.size() > 0
+        && isStr(d.startDate, 10) && isStr(d.endDate, 10)
+        && optStr(d, 'updatedBy', 40);
+    }
+
+    function validItem(d) {
+      return d.keys().hasOnly([
+          'day', 'time', 'name', 'note', 'placeId', 'address', 'lat', 'lng',
+          'rating', 'userRatingCount', 'category', 'mapsUrl', 'photo',
+          'travelMode', 'order', 'createdAt', 'updatedAt', 'updatedBy', 'updatedById'
+        ])
+        && isStr(d.name, 200) && d.name.size() > 0
+        && optStr(d, 'day', 10)
+        && optStr(d, 'time', 5)
+        && optStr(d, 'note', 3000)
+        && optStr(d, 'placeId', 300)
+        && optStr(d, 'address', 500)
+        && optStr(d, 'category', 100)
+        && optStr(d, 'mapsUrl', 500)
+        && optStr(d, 'photo', 600)
+        && optStr(d, 'travelMode', 10)
+        && optStr(d, 'updatedBy', 40)
+        && optStr(d, 'updatedById', 40)
+        && optNum(d, 'lat') && optNum(d, 'lng')
+        && optNum(d, 'rating') && optNum(d, 'userRatingCount') && optNum(d, 'order');
+    }
+
+    match /trips/{tripId} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if tripId.size() >= 16 && validTrip(request.resource.data);
+      allow update: if validTrip(request.resource.data);
+      allow delete: if false;
+
+      match /items/{itemId} {
+        allow read: if true;
+        allow create, update: if validItem(request.resource.data);
+        allow delete: if true;
+      }
+
+      match /presence/{clientId} {
+        allow read: if true;
+        allow write: if request.resource == null
+          || (request.resource.data.keys().hasOnly(['name', 'lastSeen', 'color'])
+              && isStr(request.resource.data.name, 40));
+      }
+    }
+
+    // 그 외 모든 경로는 차단
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
