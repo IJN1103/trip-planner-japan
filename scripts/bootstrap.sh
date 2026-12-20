@@ -21,8 +21,8 @@ gcloud services enable \
   --project "$P" \
   || fail "API 사용 설정 실패" "서비스 계정에 '편집자(Editor)' 역할이 있는지 확인하세요. (README 1-3단계)"
 
-if ! gcloud services enable maps-backend.googleapis.com places.googleapis.com routes.googleapis.com --project "$P"; then
-  warn "지도 API 사용 설정 실패" "Google Maps API는 결제 계정 연결이 필요합니다. Firebase 콘솔에서 Blaze 요금제로 업그레이드(또는 Cloud 결제 계정 연결) 후 Actions를 다시 실행하세요. 지도 없이 일정 기능만 먼저 배포합니다."
+if ! gcloud services enable maps-backend.googleapis.com places.googleapis.com routes.googleapis.com --project "$P" >/dev/null 2>&1; then
+  echo "::notice title=무료 모드로 배포::결제 없는 요금제라 Google 지도 API 대신 OpenStreetMap 지도·무료 장소 검색을 씁니다. 평점·리뷰·대중교통은 구글지도 미리보기/앱 연결로 확인해요."
   MAPS_DISABLED=1
 fi
 endgroup

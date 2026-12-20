@@ -12,7 +12,7 @@ const KEY = process.env.VITE_MAPS_API_KEY || '';
 const SITE = process.env.SITE_ID || PROJECT_ID;
 const SEED_BY = '시트 가져오기';
 const SEED_ID = 'seed';
-const AUTO_NOTE = "📍 위치는 이름으로 자동 검색했어요. 다르면 '장소 바꾸기'를 눌러주세요.";
+const AUTO_NOTE = "📍 위치는 이름으로 자동 검색했어요. 다르면 '지도 위치 바꾸기'를 눌러주세요.";
 
 initializeApp({ credential: applicationDefault(), projectId: PROJECT_ID });
 const db = getFirestore();
@@ -74,8 +74,51 @@ async function textSearch(query, center) {
   };
 }
 
+// ---------- 무료 모드(키 없음): 시트 링크의 좌표 → Photon(OpenStreetMap) 검색 ----------
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function googleSearchUrl(name, lat, lng) {
+  return `https://www.google.com/maps/search/${encodeURIComponent(name)}/@${lat},${lng},17z?hl=ko`;
+}
+async function photon(query, center) {
+  const u = new URL('https://photon.komoot.io/api/');
+  u.searchParams.set('q', query);
+  u.searchParams.set('limit', '1');
+  u.searchParams.set('lat', center.lat);
+  u.searchParams.set('lon', center.lng);
+  u.searchParams.set('location_bias_scale', '0.5');
+  const res = await fetch(u, { headers: { 'User-Agent': 'trip-planner-seed (github actions)' } });
+  if (!res.ok) throw new Error(`Photon HTTP ${res.status}`);
+  const f = (await res.json()).features?.[0];
+  if (!f) return null;
+  const [lng, lat] = f.geometry.coordinates;
+  // 기준점에서 너무 먼 결과(다른 도시 등)는 버림
+  const far = Math.hypot(lat - center.lat, (lng - center.lng) * Math.cos((lat * Math.PI) / 180)) * 111000 > Math.max(center.radius, 5000) * 2;
+  if (far) return null;
+  const p = f.properties || {};
+  return { lat, lng, address: [p.street, p.district, p.city].filter(Boolean).join(', ') || null, _googleName: p.name || query };
+}
+async function resolveFree(it, centers) {
+  const center = centers[it.near || 'tokyo'] || centers.tokyo;
+  if (it.link) {
+    const info = parseMapsUrl(await followLink(it.link));
+    if (info.lat != null) {
+      return { placeId: null, lat: info.lat, lng: info.lng, mapsUrl: it.link, _googleName: info.name || it.name, _via: 'link' };
+    }
+  }
+  if (it.query) {
+    await sleep(400);
+    const r = await photon(it.query, center).catch((e) => { log(`  Photon 실패: ${e.message}`); return null; });
+    if (r) return { placeId: null, ...r, _via: it.address ? 'address' : 'query' };
+  }
+  if (it.fixed) {
+    return { placeId: null, lat: it.fixed.lat, lng: it.fixed.lng, _googleName: it.name, _via: 'fixed' };
+  }
+  return null;
+}
+
 async function resolvePlace(it, centers) {
-  if (!KEY || (!it.query && !it.link)) return null;
+  if (!it.query && !it.link && !it.fixed) return null;
+  if (!KEY) return resolveFree(it, centers);
   const center = centers[it.near || 'tokyo'] || centers.tokyo;
   // 1) 시트에 걸린 구글 지도 링크가 있으면 그 링크가 가리키는 장소를 우선
   if (it.link) {
@@ -99,10 +142,14 @@ async function resolvePlace(it, centers) {
 
 function placeFields(r, it) {
   const f = {
-    placeId: r.placeId, lat: r.lat, lng: r.lng,
-    rating: r.rating, userRatingCount: r.userRatingCount, mapsUrl: r.mapsUrl, category: r.category,
-    address: r.address,
+    placeId: r.placeId ?? null, lat: r.lat, lng: r.lng,
+    rating: r.rating ?? null, userRatingCount: r.userRatingCount ?? null,
+    mapsUrl: r.mapsUrl || (KEY ? null : it.address
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(it.query)}`
+      : googleSearchUrl(it.name.replace(/^[^\p{L}\p{N}(]+/u, ''), r.lat, r.lng)),
+    category: r.category ?? null, address: r.address ?? null,
   };
+  if (r._via === 'fixed' && it.fixedNote) f.note = [it.note, it.fixedNote].filter(Boolean).join('\n');
   if (r._via === 'query' && !it.address) {
     f.note = [it.note, AUTO_NOTE].filter(Boolean).join('\n');
   }
@@ -128,7 +175,7 @@ async function seedShopping(tripRef, seed, batch) {
 const dir = path.resolve('seed');
 const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')) : [];
 if (!files.length) { log('시드 파일 없음'); process.exit(0); }
-if (!KEY) log('⚠️ 지도 키가 없어 장소 위치는 채우지 않습니다. (나중 배포 때 자동으로 채워져요)');
+if (!KEY) log('ℹ️ 무료 모드: 시트 링크의 좌표와 OpenStreetMap 검색으로 장소 위치를 채웁니다.');
 
 for (const file of files) {
   const seed = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
@@ -157,7 +204,7 @@ for (const file of files) {
       try {
         const r = await resolvePlace(it, seed.centers);
         if (r) { Object.assign(data, placeFields(r, it)); resolved++; log(`  📍 ${it.name} → ${r._googleName} (${r._via})`); }
-        else if (KEY && (it.query || it.link)) log(`  ·  ${it.name} → 못 찾음`);
+        else if (it.query || it.link) log(`  ·  ${it.name} → 못 찾음`);
       } catch (e) { log(`  ⚠️ ${it.name}: ${e.message}`); }
       batch.set(tripRef.collection('items').doc(), data);
     }
@@ -174,11 +221,11 @@ for (const file of files) {
   } else {
     // 아직 아무도 고치지 않은 시드 항목 중 위치가 없는 것만 채움
     let filled = 0;
-    if (KEY) {
+    {
       const snap = await tripRef.collection('items').where('updatedById', '==', SEED_ID).get();
       for (const doc of snap.docs) {
         const d = doc.data();
-        if (d.placeId) continue;
+        if (d.placeId || d.lat != null) continue;
         const it = seed.items.find((x) => x.name === d.name);
         if (!it) continue;
         try {

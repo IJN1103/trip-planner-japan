@@ -1,6 +1,12 @@
 import './style.css';
 import * as DB from './db.js';
 import * as G from './google.js';
+import * as F from './free.js';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+
+// Google 지도 키가 없으면(결제 없는 무료 요금제) OpenStreetMap 기반 무료 모드로 동작
+const FREE = !G.mapsConfigured;
 
 // ------------------------------------------------------------------
 // 유틸
@@ -341,6 +347,7 @@ async function renderTrip(tripId) {
         <div id="map"></div>
         <div class="map-overlay" id="map-overlay"></div>
         <label class="map-toggle"><input type="checkbox" id="all-days"> 모든 날짜 표시</label>
+        <div class="map-hint" id="map-hint" hidden>지도를 길게 눌러(컴퓨터는 오른쪽 클릭) 장소 추가</div>
       </section>
     </main>
     <nav class="days" id="days"></nav>
@@ -446,7 +453,7 @@ function setView(v) {
   t.classList.toggle('view-plan', v === 'plan');
   t.classList.toggle('view-map', v === 'map');
   $$('.viewseg button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
-  if (v === 'map') { initMap(); setTimeout(() => renderMap(true), 50); }
+  if (v === 'map') { initMap(); setTimeout(() => { if (FREE) map?.invalidateSize(); renderMap(true); }, 60); }
 }
 
 function renderPresence() {
@@ -534,7 +541,8 @@ function renderPlan() {
     const hasLoc = it.lat != null;
     if (hasLoc) num++;
     if (!isInbox && hasLoc && prev) {
-      html += `<li class="seg" data-from="${prev.id}" data-to="${it.id}">${segShell(it.travelMode || 'TRANSIT')}</li>`;
+      html += FREE ? freeSeg(prev, it)
+        : `<li class="seg" data-from="${prev.id}" data-to="${it.id}">${segShell(it.travelMode || 'TRANSIT')}</li>`;
     }
     html += `<li class="item ${S.flash.has(it.id) ? 'flash' : ''}" data-id="${it.id}">
       <div class="time">${it.time ? esc(it.time) : '<span class="muted">--:--</span>'}</div>
@@ -561,7 +569,45 @@ function renderPlan() {
       window.open(G.directionsLink(pts[0], pts[pts.length - 1], mode, pts.slice(1, -1).slice(0, 8)), '_blank');
     };
   }
-  $$('.seg', el).forEach(fillSegment);
+  if (FREE) bindFreeSegs(el);
+  else $$('.seg', el).forEach(fillSegment);
+}
+
+// 무료 모드 이동 구간: 직선거리·예상 도보시간 + 구글지도 길찾기(앱) + 경로 미리보기
+function freeSeg(a, b) {
+  const d = F.distance(a, b);
+  const walkMin = Math.round((d * 1.3) / 75); // 실제 길은 직선보다 약 30% 길고, 1분에 약 75m 걷는다고 가정
+  return `<li class="seg free" data-from="${a.id}" data-to="${b.id}">
+    <div class="seg-row">
+      <button class="seg-main"><span class="seg-ico">📏</span><span class="seg-text">직선 <b>${fmtDist(Math.round(d))}</b>${d < 3000 ? ` <span class="muted">· 걸어서 약 ${walkMin < 60 ? `${walkMin}분` : fmtDur(walkMin * 60)}</span>` : ''}</span><span class="chev">›</span></button>
+      <a class="seg-go" href="${G.directionsLink(a, b, 'TRANSIT')}" target="_blank" rel="noopener" title="구글지도 대중교통 길찾기">🚇 길찾기</a>
+    </div>
+    <div class="seg-detail" hidden></div>
+  </li>`;
+}
+
+function bindFreeSegs(el) {
+  $$('.seg.free', el).forEach((segEl) => {
+    const a = S.items.get(segEl.dataset.from);
+    const b = S.items.get(segEl.dataset.to);
+    const detail = $('.seg-detail', segEl);
+    $('.seg-main', segEl).onclick = () => {
+      const open = detail.hidden;
+      $$('.seg-detail').forEach((x) => { x.hidden = true; x.parentElement.classList.remove('open'); x.innerHTML = ''; });
+      if (!open) return;
+      detail.hidden = false;
+      segEl.classList.add('open');
+      const modes = [['TRANSIT', '🚇 대중교통'], ['WALK', '🚶 도보'], ['DRIVE', '🚗 자동차']];
+      const draw = (mode) => {
+        detail.innerHTML = `<div class="seg-tabs">${modes.map(([m, l]) => `<button data-m="${m}" class="${m === mode ? 'on' : ''}">${l}</button>`).join('')}</div>
+          <div class="gembed tall"><iframe loading="lazy" src="${F.directionsEmbedUrl(a, b, mode)}" referrerpolicy="no-referrer-when-downgrade" title="구글지도 경로"></iframe></div>
+          <p class="muted small">구글지도 미리보기예요. 시간·환승 정보를 자세히 보려면 아래 버튼으로 구글지도 앱을 여세요.</p>
+          <a class="btn small block" href="${G.directionsLink(a, b, mode)}" target="_blank" rel="noopener">구글지도에서 ${modes.find((x) => x[0] === mode)[1]} 길찾기 ↗</a>`;
+        $$('[data-m]', detail).forEach((btn) => { btn.onclick = () => draw(btn.dataset.m); });
+      };
+      draw('TRANSIT');
+    };
+  });
 }
 
 function segShell(mode) {
@@ -699,7 +745,10 @@ function openSettings() {
 // 장소 검색 / 추가
 // ------------------------------------------------------------------
 function searchBias() {
-  if (map) { const c = map.getCenter(); if (c) return { lat: c.lat(), lng: c.lng() }; }
+  if (map) {
+    const c = map.getCenter();
+    if (c) return typeof c.lat === 'function' ? { lat: c.lat(), lng: c.lng() } : { lat: c.lat, lng: c.lng };
+  }
   const pts = [...S.items.values()].filter((i) => i.lat != null);
   if (!pts.length) return null;
   return { lat: pts.reduce((a, p) => a + p.lat, 0) / pts.length, lng: pts.reduce((a, p) => a + p.lng, 0) / pts.length };
@@ -710,7 +759,7 @@ function openSearch({ onPick, initial = '', title = '' } = {}) {
       <div class="search-bar"><span>🔍</span><input id="q" type="search" placeholder="장소, 맛집, 호텔 검색" autocomplete="off" enterkeyhint="search"></div>
       <ul class="results" id="results"></ul>
       ${onPick ? '' : '<button class="btn block ghost" id="memo-only">✎ 장소 없이 일정/메모만 추가</button>'}
-      ${G.mapsConfigured ? '<p class="muted small center">지도 화면에서 가게·명소 아이콘을 눌러서도 추가할 수 있어요.</p>' : '<p class="muted small center">Google Maps API 키가 없어서 장소 검색을 쓸 수 없어요.</p>'}
+      ${FREE ? '<p class="muted small center">일본어·영어 이름으로 검색하면 더 잘 찾아요 (예: 東京タワー, Tokyo Tower).<br>지도 화면에서 원하는 곳을 <b>길게 누르면</b> 그 위치를 추가할 수 있어요.</p>' : '<p class="muted small center">지도 화면에서 가게·명소 아이콘을 눌러서도 추가할 수 있어요.</p>'}
     </div>`, { className: 'tall' });
   const q = $('#q', el);
   const results = $('#results', el);
@@ -718,16 +767,26 @@ function openSearch({ onPick, initial = '', title = '' } = {}) {
   let seq = 0;
   const show = (list) => {
     results.innerHTML = list.map((r) => `<li><button data-id="${esc(r.placeId)}"><b>${esc(r.main)}</b><span class="muted">${esc(r.secondary)}</span></button></li>`).join('');
-    $$('button', results).forEach((b) => { b.onclick = () => (onPick ? onPick(b.dataset.id) : openPlace({ placeId: b.dataset.id })); });
+    $$('button', results).forEach((b) => {
+      b.onclick = () => {
+        const target = FREE ? F.fromResult(b.dataset.id) : b.dataset.id;
+        if (onPick) onPick(target);
+        else if (FREE) openPlaceFree(target);
+        else openPlace({ placeId: target });
+      };
+    });
   };
   const run = debounce(async (text, full) => {
     const my = ++seq;
     if (text.length < 2) { results.innerHTML = ''; return; }
-    if (!G.mapsConfigured) return;
     results.innerHTML = '<li class="muted pad">검색 중…</li>';
     try {
-      let list = full ? await G.textSearch(text, searchBias()) : await G.autocomplete(text, searchBias());
-      if (!list.length && !full) list = await G.textSearch(text, searchBias());
+      let list;
+      if (FREE) list = await F.search(text, searchBias());
+      else {
+        list = full ? await G.textSearch(text, searchBias()) : await G.autocomplete(text, searchBias());
+        if (!list.length && !full) list = await G.textSearch(text, searchBias());
+      }
       if (my !== seq) return;
       if (!list.length) { results.innerHTML = '<li class="muted pad">검색 결과가 없어요</li>'; return; }
       show(list);
@@ -869,6 +928,49 @@ async function openPlace({ placeId }) {
   };
 }
 
+// 무료 모드: 장소 머리부분 (구글 평점·리뷰는 미리보기/링크로 확인)
+function freeHeader(p, { embed = true } = {}) {
+  const gurl = p.mapsUrl || F.googlePlaceUrl(p);
+  return `<div class="place-head">
+      <h2>${esc(p.name)}</h2>
+      ${p.category ? `<div class="meta muted">${esc(p.category)}</div>` : ''}
+      ${p.address ? `<div class="addr muted">📍 ${esc(p.address)}</div>` : ''}
+      <div class="actions">
+        <a class="pill star-pill" href="${esc(gurl)}" target="_blank" rel="noopener">⭐ 구글 평점·리뷰 보기 ↗</a>
+        ${p.lat != null ? `<a class="pill" href="${esc(G.directionsLink(null, p, 'TRANSIT'))}" target="_blank" rel="noopener">내 위치에서 길찾기</a>` : ''}
+      </div>
+    </div>
+    ${embed && p.lat != null ? `<div class="gembed"><iframe loading="lazy" src="${F.placeEmbedUrl(p)}" referrerpolicy="no-referrer-when-downgrade" title="구글지도 미리보기"></iframe></div>
+      <p class="muted small">구글지도 미리보기예요. 왼쪽 위 카드에 평점이 보이고, 위 ⭐ 버튼을 누르면 리뷰·사진을 자세히 볼 수 있어요.</p>` : ''}`;
+}
+
+function openPlaceFree(p) {
+  if (!p) return;
+  const el = openSheet('', { className: 'tall' });
+  const near = (i) => i.lat != null && F.distance(i, p) < 80;
+  const existing = [...S.items.values()].filter((i) => near(i) && (i.name.includes(p.name) || p.name.includes(i.name)));
+  $('.sheet-content', el).innerHTML = `${freeHeader(p)}
+    ${existing.length ? `<p class="info">이미 일정에 있어요: ${existing.map((i) => `<button class="link" data-open="${i.id}">${dayLabel(i.day)}${i.time ? ` ${esc(i.time)}` : ''}</button>`).join(', ')}</p>` : ''}
+    <h3 class="form-title">일정에 추가</h3>
+    <form class="form item-form">
+      <label>이름<input name="name" maxlength="100" value="${esc(p.name)}" required></label>
+      <div class="row2">
+        <label>날짜<select name="day">${dayOptions(defaultDay())}</select></label>
+        <label>시간<input type="time" name="time"></label>
+      </div>
+      <label>메모<textarea name="note" rows="3" maxlength="2000" placeholder="예약번호, 꼭 먹을 메뉴, 준비물 등"></textarea></label>
+      <button class="btn primary block">일정에 추가</button>
+    </form>`;
+  $$('[data-open]', el).forEach((b) => { b.onclick = () => { closeAllSheets(); setTimeout(() => openItem(b.dataset.open), 300); }; });
+  const f = $('form', el);
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    const d = readForm(f);
+    if (!d.name) return;
+    saveNew({ ...d, address: p.address || null, lat: p.lat, lng: p.lng, category: p.category || null, mapsUrl: F.googlePlaceUrl({ ...p, name: d.name }) });
+  };
+}
+
 // 기존 일정 상세/편집
 let openSheetState = null;
 async function openItem(id) {
@@ -876,14 +978,19 @@ async function openItem(id) {
   if (!item) return;
   S.openItemId = id;
   focusOnMap(item);
-  const el = openSheet('', { className: item.placeId ? 'tall' : '', onClose: () => { S.openItemId = null; openSheetState = null; } });
+  const hasLoc = item.lat != null || !!item.placeId;
+  const el = openSheet('', { className: hasLoc ? 'tall' : '', onClose: () => { S.openItemId = null; openSheetState = null; } });
   const content = $('.sheet-content', el);
-  const memo = !item.placeId;
+  // 무료 모드에서는 이름도 바로 고칠 수 있게(시트에서 온 이름 등), 구글 모드에선 장소 없는 일정만
+  const memo = FREE ? true : !item.placeId;
   const base = { ...item, photos: [], reviews: [], hours: [] };
-  content.innerHTML = `${memo ? `<h2 class="sheet-title">✎ ${esc(item.name)}</h2>` : `<div id="ph">${placeHeader(base)}</div>`}
+  const head = FREE
+    ? (hasLoc ? freeHeader(item) : `<h2 class="sheet-title">✎ ${esc(item.name)}</h2>`)
+    : (memo ? `<h2 class="sheet-title">✎ ${esc(item.name)}</h2>` : `<div id="ph">${placeHeader(base)}</div>`);
+  content.innerHTML = `${head}
     ${itemForm(item, { isNew: false, memo })}
-    ${G.mapsConfigured ? `<button type="button" class="btn block small ghost relink" id="relink">📍 ${memo ? '구글 지도 장소 연결' : '장소 바꾸기'}</button>` : ''}
-    ${memo ? '' : '<div id="extras"><div class="loading">구글 평점·리뷰 불러오는 중…</div></div>'}`;
+    <button type="button" class="btn block small ghost relink" id="relink">📍 ${hasLoc ? '지도 위치 바꾸기' : '지도에 위치 연결하기'}</button>
+    ${!FREE && !memo ? '<div id="extras"><div class="loading">구글 평점·리뷰 불러오는 중…</div></div>' : ''}`;
   const f = $('form', content);
   openSheetState = { el, form: f, dirty: false };
   f.addEventListener('input', () => { if (openSheetState) openSheetState.dirty = true; });
@@ -933,10 +1040,7 @@ async function openItem(id) {
     });
   }
 
-  if (memo || !G.mapsConfigured) {
-    if (!memo) $('#extras', content).innerHTML = '';
-    return;
-  }
+  if (FREE || memo) return;
   try {
     const p = await G.placeDetails(item.placeId);
     if (!el.isConnected) return;
@@ -954,13 +1058,17 @@ async function openItem(id) {
   }
 }
 
-// 일정의 날짜·시간·메모·이름은 그대로 두고 구글 장소만 연결/교체
+// 일정의 날짜·시간·메모·이름은 그대로 두고 장소(위치)만 연결/교체
 async function linkPlace(id, placeId) {
   try {
-    const p = await G.placeDetails(placeId);
+    const p = FREE ? placeId : await G.placeDetails(placeId);
+    if (FREE) {
+      p.placeId = null; p.rating = null; p.userRatingCount = null;
+      p.mapsUrl = F.googlePlaceUrl({ ...p, name: S.items.get(id)?.name || p.name });
+    }
     const cur = S.items.get(id);
     const autoNote = "📍 위치는 이름으로 자동 검색했어요. 다르면 '장소 바꾸기'를 눌러주세요.";
-    const note = (cur?.note || '').split('\n').filter((l) => l !== autoNote && !l.startsWith("📍 어느") && !l.startsWith("📍 지점") && !l.startsWith("📍 정확한")).join('\n').trim() || null;
+    const note = (cur?.note || '').split('\n').filter((l) => l !== autoNote && !/^📍 (위치는 이름으로|지도 위치는|어느|지점|정확한)/u.test(l)).join('\n').trim() || null;
     await DB.updateItem(S.tripId, id, {
       placeId: p.placeId, lat: p.lat, lng: p.lng, address: p.address, rating: p.rating,
       userRatingCount: p.userRatingCount, category: p.category, mapsUrl: p.mapsUrl, note,
@@ -1174,9 +1282,64 @@ function openMapHelp() {
   </div>`);
 }
 
+// ---------- 무료 모드 지도 (OpenStreetMap + Leaflet) ----------
+let lfLayer = null;
+function initLeaflet() {
+  const mapEl = $('#map');
+  if (!mapEl) { mapInitStarted = false; return; }
+  const c = searchBias() || { lat: 35.6812, lng: 139.7671 };
+  map = L.map(mapEl, { zoomControl: isDesktop(), attributionControl: true }).setView([c.lat, c.lng], 13);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>',
+  }).addTo(map);
+  lfLayer = L.layerGroup().addTo(map);
+  // 지도를 길게 누르거나(휴대폰) 오른쪽 클릭(컴퓨터)하면 그 위치를 일정에 추가
+  map.on('contextmenu', async (e) => {
+    const { lat, lng } = e.latlng;
+    toast('이 위치 정보를 찾는 중…', { ms: 1500 });
+    try { openPlaceFree(await F.reverse(lat, lng)); } catch (err) { toast(esc(err.message)); }
+  });
+  mapMessage('');
+  const hint = $('#map-hint');
+  if (hint) hint.hidden = false;
+  setTimeout(() => { map?.invalidateSize(); renderMap(true); }, 60);
+}
+
+function renderLeaflet(refit) {
+  if (!map || !lfLayer) return;
+  lfLayer.clearLayers();
+  const sets = S.showAllOnMap ? [...tripDays().map((d) => [d, itemsOn(d)]), ['inbox', itemsOn('inbox')]] : [[S.day, itemsOn(S.day)]];
+  const pts = [];
+  for (const [day, list] of sets) {
+    const focus = day === S.day;
+    let n = 0;
+    const path = [];
+    for (const it of list) {
+      if (it.lat == null) continue;
+      n++;
+      path.push([it.lat, it.lng]);
+      const label = day === 'inbox' ? '•' : String(n);
+      const size = focus ? 30 : 22;
+      const icon = L.divIcon({ className: '', html: pinEl(label, dayColor(day), !focus).outerHTML, iconSize: [size, size], iconAnchor: [size / 2, size] });
+      L.marker([it.lat, it.lng], { icon, title: it.name, zIndexOffset: focus ? 1000 : 0 }).on('click', () => openItem(it.id)).addTo(lfLayer);
+      if (focus || S.showAllOnMap) pts.push([it.lat, it.lng]);
+    }
+    if (day !== 'inbox' && focus && path.length >= 2) {
+      L.polyline(path, { color: dayColor(day), weight: 3, opacity: 0.8, dashArray: '6 8' }).addTo(lfLayer);
+    }
+  }
+  const key = `${S.day}|${S.showAllOnMap}|${pts.length}`;
+  if ((refit || key !== lastFitKey) && pts.length) {
+    lastFitKey = key;
+    if (pts.length === 1) map.setView(pts[0], 15); else map.fitBounds(pts, { padding: [50, 50] });
+  }
+}
+
 async function initMap() {
   if (mapInitStarted) return;
   mapInitStarted = true;
+  if (FREE) { initLeaflet(); return; }
   if (!G.mapsConfigured) {
     mapMessage(`<div class="map-msg">🗺 <b>지도 기능이 아직 꺼져 있어요</b><br>
       <small>일정·메모·쇼핑 목록은 지금도 그대로 쓸 수 있어요.<br>장소마다 '구글지도' 버튼으로 앱에서 볼 수도 있어요.</small><br>
@@ -1218,6 +1381,11 @@ async function initMap() {
 }
 
 function destroyMap() {
+  if (FREE) {
+    try { map?.remove(); } catch { /* ignore */ }
+    map = null; lfLayer = null; mapInitStarted = false; lastFitKey = '';
+    return;
+  }
   markers.forEach((m) => { m.map = null; });
   markers = [];
   dayLine?.setMap(null);
@@ -1234,6 +1402,7 @@ function pinEl(label, color, small) {
 }
 
 function renderMap(refit) {
+  if (FREE) { renderLeaflet(refit); return; }
   if (!map || !window.google?.maps?.marker) return;
   const { AdvancedMarkerElement } = google.maps.marker;
   markers.forEach((m) => { m.map = null; });
@@ -1284,6 +1453,7 @@ function renderMap(refit) {
 
 function focusOnMap(item) {
   if (!map || item.lat == null) return;
+  if (FREE) { map.panTo([item.lat, item.lng]); return; }
   map.panTo({ lat: item.lat, lng: item.lng });
 }
 
@@ -1296,7 +1466,7 @@ function showRouteOnMap(encoded, color) {
   path.forEach((p) => b.extend(p));
   if (isDesktop()) map.fitBounds(b, 80);
 }
-function clearRouteOnMap() { routeLine?.setMap(null); routeLine = null; }
+function clearRouteOnMap() { if (FREE) return; routeLine?.setMap(null); routeLine = null; }
 
 window.addEventListener('resize', debounce(() => {
   const before = isDesktop();
