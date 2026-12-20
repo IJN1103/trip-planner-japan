@@ -916,9 +916,16 @@ function openSearch({ onPick, initial = '', title = '' } = {}) {
     else openPlace({ placeId: target });
   };
   const show = (list, { head = '', recent = false } = {}) => {
-    results.innerHTML = (head ? `<li class="rhead">${head}</li>` : '')
-      + list.map((r) => `<li>${FREE ? resultRow(r, { recent }) : `<button data-rid="${esc(r.placeId)}"><b>${esc(r.main)}</b><span class="muted">${esc(r.secondary)}</span></button>`}</li>`).join('');
+    const chain = FREE && !recent ? list.find((r) => r.branches > 1) : null;
+    results.innerHTML = (chain ? `<li class="chain-banner"><span>🏪 <b>같은 이름 지점이 ${chain.branches}곳</b> 있어요. 주소·거리를 보고 고르거나, 지도에서 위치를 보고 고르세요.</span><button class="btn small primary" id="pk-chain">🎯 지도에서 고르기</button></li>` : '')
+      + (head ? `<li class="rhead">${head}</li>` : '')
+      + list.map((r) => `<li>${FREE ? resultRow(r, { recent }) : `<button data-rid="${esc(r.placeId)}"><b>${esc(r.main)}</b><span class="muted">${esc(r.secondary)}</span></button>`}</li>`).join('')
+      + (FREE && !recent ? '<li class="pk-foot"><button class="btn small block ghost" id="pk-any">🎯 원하는 곳이 없나요? 지도에서 직접 위치 찍기</button></li>' : '');
     $$('[data-rid]', results).forEach((b) => { b.onclick = () => pick(FREE ? F.fromResult(b.dataset.rid) : b.dataset.rid); });
+    const pc = $('#pk-chain', results);
+    if (pc) pc.onclick = () => openPicker(list.filter((r) => F.chainKey(r.name) === F.chainKey(chain.name)));
+    const pa = $('#pk-any', results);
+    if (pa) pa.onclick = () => openPicker(list);
     const rc = $('#rclear', results);
     if (rc) rc.onclick = () => { F.clearRecents(); results.innerHTML = ''; };
   };
@@ -931,19 +938,26 @@ function openSearch({ onPick, initial = '', title = '' } = {}) {
   };
   const run = debounce(async (text, full) => {
     if (FREE && F.hasGoogleLink(q.value)) return; // 링크 카드를 보여주는 중
+    if (FREE && F.isAddress(text)) { showAddress(text, full); return; }
     const my = ++seq;
     if (text.length < 2) { if (!text) showRecent(); return; }
     results.innerHTML = '<li class="muted pad">검색 중…</li>';
     try {
       let list;
-      if (FREE) list = await F.search(text, searchBias(), { full });
-      if (FREE && F.hasGoogleLink(q.value)) return;
-      else {
+      if (FREE) {
+        list = await F.search(text, searchBias(), { full });
+        if (F.hasGoogleLink(q.value)) return;
+      } else {
         list = full ? await G.textSearch(text, searchBias()) : await G.autocomplete(text, searchBias());
         if (!list.length && !full) list = await G.textSearch(text, searchBias());
       }
       if (my !== seq) return;
-      if (!list.length) { results.innerHTML = `<li class="muted pad">검색 결과가 없어요${FREE ? '<br><small>다른 언어 이름으로도 찾아보세요 (예: Tokyo Tower, 東京タワー)</small>' : ''}</li>`; return; }
+      if (!list.length) {
+        results.innerHTML = `<li class="muted pad">검색 결과가 없어요${FREE ? '<br><small>다른 언어 이름이나 <b>주소</b>로도 찾아보세요 (예: Tokyo Tower, 東京タワー, 2 Chome-9-15 Shibadaimon …)</small><br><button class="btn small" id="pk-empty" style="margin-top:8px">🎯 지도에서 직접 위치 찍기</button>' : ''}</li>`;
+        const pe = $('#pk-empty', results);
+        if (pe) pe.onclick = () => openPicker([]);
+        return;
+      }
       show(list);
     } catch (err) {
       if (my !== seq) return;
@@ -992,10 +1006,39 @@ function openSearch({ onPick, initial = '', title = '' } = {}) {
     if (gu) gu.onclick = () => { p.name = $('#gl-name', results).value.trim() || p.name; p.main = p.name; pick(p); };
     return true;
   };
+  // 지도에서 직접 고르기 (체인점 지점 고르기 / 핀 위치 맞추기)
+  const openPicker = (cands, start) => openLocationPicker({
+    title: title || '정확한 위치 지정', candidates: cands, start, query: F.hasGoogleLink(q.value) ? '' : q.value.trim(),
+    onDone: (p) => pick(p),
+  });
+  // 주소를 넣으면 바로 그 위치로
+  const showAddress = async (text, auto) => {
+    const my = ++seq;
+    results.innerHTML = '<li class="glink-loading"><span class="spin"></span>주소 위치 찾는 중…</li>';
+    const p = await F.geocodeAddress(text).catch(() => null);
+    if (my !== seq) return;
+    if (!p) {
+      results.innerHTML = '<li class="glink-card"><p class="gl-msg">이 주소를 찾지 못했어요. <b>우편번호</b>(예: 105-0012)까지 넣으면 잘 찾아요.</p><button class="btn block" id="pk-addr">🎯 지도에서 직접 위치 찍기</button></li>';
+      $('#pk-addr', results).onclick = () => openPicker([]);
+      return;
+    }
+    if (auto && p.precision === 'exact') { pick(p); return; }
+    results.innerHTML = `<li class="glink-card">
+      <div class="gl-head">🏠 주소 위치를 찾았어요</div>
+      <b>${esc(p.name)}</b>
+      <p class="gl-prec ${p.precision === 'exact' ? 'exact' : 'approx'}">${p.precision === 'exact' ? '✅ 번지까지 정확히 찾았어요.' : '📍 동네(丁目)까지 찾았어요. 핀을 정확히 맞추려면 아래 🎯를 눌러주세요.'}</p>
+      <button class="btn primary block" id="ad-use">이 위치로 ${onPick ? '연결' : '선택'}</button>
+      <button class="btn block" id="ad-pick">🎯 지도에서 정확히 맞추기</button>
+    </li>`;
+    $('#ad-use', results).onclick = () => pick(p);
+    $('#ad-pick', results).onclick = () => openPicker([], p);
+  };
   // 검색칸은 줄바꿈을 지워버려서, 붙여넣는 순간의 원본(이름·주소·링크 여러 줄)을 따로 읽음
   q.addEventListener('paste', (e) => {
     const t = e.clipboardData?.getData('text');
-    if (!FREE || !t || !F.hasGoogleLink(t)) return;
+    if (!FREE || !t) return;
+    if (F.isAddress(t)) { e.preventDefault(); q.value = t.replace(/\s+/g, ' ').trim(); updateGs(); showAddress(q.value, true); return; }
+    if (!F.hasGoogleLink(t)) return;
     e.preventDefault();
     q.value = t.replace(/\s+/g, ' ').trim();
     updateGs();
@@ -1230,7 +1273,10 @@ async function openItem(id) {
     : (memo ? `<h2 class="sheet-title">✎ ${esc(item.name)}</h2>` : `<div id="ph">${placeHeader(base)}</div>`);
   content.innerHTML = `${head}
     ${itemForm(item, { isNew: false, memo })}
-    <button type="button" class="btn block small ghost relink" id="relink">📍 ${hasLoc ? '지도 위치 바꾸기' : '지도에 위치 연결하기'}</button>
+    <div class="relink-row">
+      <button type="button" class="btn small ghost relink" id="relink">📍 ${hasLoc ? '지도 위치 바꾸기' : '지도에 위치 연결하기'}</button>
+      ${FREE ? '<button type="button" class="btn small ghost relink" id="repin">🎯 지도에서 정확히 찍기</button>' : ''}
+    </div>
     ${!FREE && !memo ? '<div id="extras"><div class="loading">구글 평점·리뷰 불러오는 중…</div></div>' : ''}`;
   const f = $('form', content);
   openSheetState = { el, form: f, dirty: false };
@@ -1261,6 +1307,13 @@ async function openItem(id) {
     $('.remote-note', f).hidden = true;
   };
 
+  const repin = $('#repin', content);
+  if (repin) {
+    repin.onclick = () => openLocationPicker({
+      title: `'${item.name}' 정확한 위치`, start: hasLoc ? item : null, query: item.name.replace(/[✈️🏨()（）]/gu, ' ').trim(),
+      keepName: item.name, onDone: (p) => linkPlace(id, { ...p, mapsUrl: p.mapsUrl || null }),
+    });
+  }
   const relink = $('#relink', content);
   if (relink) {
     relink.onclick = () => openSearch({
@@ -1304,7 +1357,7 @@ async function linkPlace(id, placeId) {
       userRatingCount: p.userRatingCount, category: p.category, mapsUrl: p.mapsUrl, note,
     }, me);
     closeAllSheets();
-    toast(`'${esc(cur?.name || p.name)}'에 '${esc(p.name)}' 위치를 연결했어요`);
+    toast(!cur || cur.name === p.name ? `'${esc(p.name)}' 위치를 지정했어요` : `'${esc(cur.name)}'에 '${esc(p.name)}' 위치를 연결했어요`);
     setTimeout(() => openItem(id), 350);
   } catch (err) {
     console.error(err);
@@ -1421,6 +1474,7 @@ function ctxActions(kind, a, b) {
       ['📅', '날짜 옮기기', () => moveItemDay(a)],
       ['📄', '복제', () => duplicateItem(a)],
       ['📍', hasLoc ? '지도 위치 바꾸기' : '지도에 위치 연결', () => openSearch({ title: `'${it.name}' 장소 찾기`, initial: it.name.replace(/[✈️🏨()（）]/gu, ' ').trim(), onPick: (t) => linkPlace(a, t) })],
+      FREE && ['🎯', '지도에서 정확히 찍기', () => openLocationPicker({ title: `'${it.name}' 정확한 위치`, start: hasLoc ? it : null, query: it.name.replace(/[✈️🏨()（）]/gu, ' ').trim(), keepName: it.name, onDone: (p) => linkPlace(a, p) })],
       hasLoc && ['🗺', '지도에서 보기', () => { setView('map'); setTimeout(() => focusOnMap(it), 150); }],
       url && ['🌐', '구글지도에서 열기', () => window.open(url, '_blank', 'noopener')],
       ['🗑', '삭제', () => deleteItem(a), 'danger'],
@@ -1879,15 +1933,20 @@ function setMapLang(lang) {
   toast(`지도 글자: ${{ ko: '한국어 (없으면 영어)', en: 'English', ja: '日本語 (현지 표기)' }[lang]}`, { ms: 2000 });
 }
 
+async function loadML() {
+  if (!ml) {
+    const [mod] = await Promise.all([import('maplibre-gl'), import('maplibre-gl/dist/maplibre-gl.css')]);
+    ml = mod.default || mod;
+  }
+  return ml;
+}
+
 async function initFreeMap() {
   const mapEl = $('#map');
   if (!mapEl) { mapInitStarted = false; return; }
   mapMessage('<div class="map-msg">지도 불러오는 중…</div>');
   try {
-    if (!ml) {
-      const [mod] = await Promise.all([import('maplibre-gl'), import('maplibre-gl/dist/maplibre-gl.css')]);
-      ml = mod.default || mod;
-    }
+    await loadML();
   } catch (err) {
     mapInitStarted = false;
     mapMessage(`<div class="map-msg">지도를 불러오지 못했어요<br><small>${esc(err.message)}</small></div>`);
@@ -2072,6 +2131,149 @@ function showPlaceCard(p) {
   $$('[data-open]', card).forEach((b) => { b.onclick = () => openItem(b.dataset.open); });
 }
 
+// ---------- 🎯 지도에서 정확한 위치 지정 (체인점 지점 고르기 / 핀 직접 맞추기) ----------
+function openLocationPicker({ title = '정확한 위치 지정', candidates = [], start = null, query = '', keepName = '', onDone }) {
+  const el = openSheet(`<div class="picker">
+      <h2 class="sheet-title">🎯 ${esc(title)}</h2>
+      <div class="search-bar gstyle"><span>🔍</span><input id="pk-q" type="search" placeholder="지점 이름·주소로 이동 (예: 一蘭 渋谷, 105-0012)" autocomplete="off" enterkeyhint="search" value="${esc(query)}"></div>
+      <div class="pk-map-wrap"><div id="pk-map"></div>
+        <svg class="pk-cross" viewBox="0 0 24 34" width="34" height="48"><path d="M12 0C5.4 0 0 5.3 0 11.9 0 20.8 12 34 12 34s12-13.2 12-22.1C24 5.3 18.6 0 12 0z" fill="#ea4335"/><circle cx="12" cy="12" r="4.6" fill="#a50e0e"/></svg>
+      </div>
+      <p class="pk-hint">지도를 움직여 <b>빨간 핀</b>을 정확한 곳에 맞추거나, 번호 핀을 눌러 지점을 고르세요.</p>
+      <ul class="pk-list" id="pk-list"></ul>
+      <div class="pk-bottom"><div class="pk-addr" id="pk-addr">위치 확인 중…</div>
+        <button class="btn primary block" id="pk-done">📍 이 위치로 지정</button></div>
+    </div>`, { className: 'tall picker-sheet' });
+  let pm = null;
+  let cands = [];
+  let chosen = null;
+  let candMarkers = [];
+  let here = null; // 핀 위치의 주소 정보
+  const list = $('#pk-list', el);
+  const addrEl = $('#pk-addr', el);
+  const drawCands = () => {
+    for (const mk of candMarkers) mk.remove();
+    candMarkers = [];
+    list.innerHTML = cands.map((c, i) => `<li><button class="rrow ${chosen === c ? 'on' : ''}" data-ci="${i}"><span class="rico num-ico">${i + 1}</span><span class="rtxt"><b>${esc(c.name)}</b><small>${esc([c.category, c.secondary || c.address].filter(Boolean).join(' · '))}</small></span>${c.dist != null ? `<span class="rdist">${fmtKm(c.dist)}</span>` : ''}</button></li>`).join('');
+    $$('[data-ci]', list).forEach((b) => { b.onclick = () => choose(cands[+b.dataset.ci]); });
+    if (!pm) return;
+    cands.forEach((c, i) => {
+      const pin = document.createElement('button');
+      pin.className = `hitpin num ${chosen === c ? 'on' : ''}`;
+      pin.textContent = String(i + 1);
+      pin.title = c.name;
+      pin.addEventListener('click', (e) => { e.stopPropagation(); choose(c); });
+      candMarkers.push(new ml.Marker({ element: pin }).setLngLat([c.lng, c.lat]).addTo(pm));
+    });
+  };
+  const choose = (c) => {
+    chosen = c;
+    pm?.flyTo({ center: [c.lng, c.lat], zoom: Math.max(pm.getZoom(), 17), duration: 600 });
+    drawCands();
+    addrEl.innerHTML = `<b>${esc(c.name)}</b><br><small>${esc(c.address || c.secondary || '')}</small>`;
+  };
+  const fitCands = () => {
+    if (!pm || !cands.length) return;
+    if (cands.length === 1) { pm.jumpTo({ center: [cands[0].lng, cands[0].lat], zoom: 16 }); return; }
+    const b = new ml.LngLatBounds([cands[0].lng, cands[0].lat], [cands[0].lng, cands[0].lat]);
+    cands.forEach((c) => b.extend([c.lng, c.lat]));
+    pm.fitBounds(b, { padding: 50, maxZoom: 16, duration: 0 });
+  };
+  const setCands = (arr) => {
+    const bias = searchBias();
+    cands = arr.filter((c) => c.lat != null).slice(0, 20);
+    if (bias) cands.forEach((c) => { c.dist = c.dist ?? F.distance(bias, c); });
+    chosen = null;
+    drawCands();
+    fitCands();
+  };
+  const lookHere = debounce(async () => {
+    if (!pm || !el.isConnected) return;
+    const c = pm.getCenter();
+    if (chosen && F.distance(chosen, { lat: c.lat, lng: c.lng }) < 25) return;
+    if (chosen) { chosen = null; drawCands(); }
+    addrEl.textContent = '위치 확인 중…';
+    try {
+      here = await F.reverse(c.lat, c.lng);
+      if (el.isConnected && !chosen) addrEl.innerHTML = `<b>${esc(here.name)}</b><br><small>${esc(here.address)}</small>`;
+    } catch { if (el.isConnected) addrEl.textContent = `${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}`; }
+  }, 800);
+
+  (async () => {
+    try { await loadML(); } catch (err) { addrEl.textContent = `지도를 불러오지 못했어요: ${err.message}`; return; }
+    if (!el.isConnected) return;
+    const c = start?.lat != null ? start : (candidates[0]?.lat != null ? candidates[0] : (searchBias() || { lat: 35.6812, lng: 139.7671 }));
+    pm = new ml.Map({ container: $('#pk-map', el), style: STYLE_URL, center: [c.lng, c.lat], zoom: start ? 17 : 15, attributionControl: { compact: true }, dragRotate: false, touchPitch: false });
+    if (import.meta.env.DEV) window.__tpPicker = pm;
+    pm.touchZoomRotate.disableRotation();
+    pm.on('load', () => {
+      const style = pm.getStyle();
+      for (const layer of style.layers || []) {
+        const tf = layer.layout?.['text-field'];
+        if (layer.type === 'symbol' && tf && JSON.stringify(tf).includes('name')) pm.setLayoutProperty(layer.id, 'text-field', labelExpr(F.getLang()));
+      }
+    });
+    pm.on('moveend', lookHere);
+    if (candidates.length) setCands(candidates); else lookHere();
+    setTimeout(() => pm?.resize(), 300);
+  })();
+
+  // 검색칸: 주소 → 그 위치로, 링크 → 그 장소로, 이름 → 지점 후보들
+  const q = $('#pk-q', el);
+  let seq = 0;
+  const go = async () => {
+    const text = q.value.trim();
+    if (text.length < 2) return;
+    const my = ++seq;
+    addrEl.textContent = '찾는 중…';
+    try {
+      if (F.isAddress(text)) {
+        const g = await F.geocodeAddress(text);
+        if (my !== seq) return;
+        if (!g) { addrEl.textContent = '주소를 찾지 못했어요. 우편번호까지 넣어보세요.'; return; }
+        pm?.flyTo({ center: [g.lng, g.lat], zoom: 18, duration: 600 });
+        return;
+      }
+      if (F.hasGoogleLink(text)) {
+        const g = await F.resolveGoogleLink(F.parseGoogleLink(text), searchBias());
+        if (my !== seq) return;
+        if (g.lat != null) setCands([g]); else addrEl.textContent = '링크에서 위치를 찾지 못했어요. 지도를 직접 움직여 주세요.';
+        return;
+      }
+      const res = await F.search(text, pm ? { lat: pm.getCenter().lat, lng: pm.getCenter().lng } : searchBias(), { full: true });
+      if (my !== seq) return;
+      if (!res.length) { addrEl.textContent = '검색 결과가 없어요. 지도를 직접 움직여 주세요.'; return; }
+      setCands(res);
+      addrEl.textContent = `${res.length}곳을 찾았어요. 번호를 눌러 고르세요.`;
+    } catch (err) { if (my === seq) addrEl.textContent = `검색 실패: ${err.message}`; }
+  };
+  q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); q.blur(); go(); } });
+  q.addEventListener('paste', (e) => {
+    const t = e.clipboardData?.getData('text');
+    if (!t) return;
+    e.preventDefault();
+    q.value = t.replace(/\s+/g, ' ').trim();
+    go();
+  });
+  if (query && !candidates.length && !start) go();
+
+  $('#pk-done', el).onclick = () => {
+    if (!pm) return;
+    const c = pm.getCenter();
+    const lat = +c.lat.toFixed(6);
+    const lng = +c.lng.toFixed(6);
+    const base = chosen && F.distance(chosen, { lat, lng }) < 25 ? chosen : null;
+    const name = base?.name || keepName || here?.name || '선택한 위치';
+    const p = F.keep({
+      id: `p${lat},${lng}`, placeId: `p${lat},${lng}`, name, main: name, lat, lng,
+      address: base?.address || here?.address || '', category: base?.category || null, icon: base?.icon || '📍',
+      mapsUrl: base?.mapsUrl || null, precision: 'exact',
+    });
+    closeSheet();
+    setTimeout(() => onDone?.(p), 350); // 시트 닫힘(뒤로가기)이 끝난 뒤
+  };
+}
+
 async function runNearby(catKey) {
   if (!map) return;
   const chips = $$('#mchips button');
@@ -2130,6 +2332,14 @@ function setupMapSearch() {
   }, 450);
   q.addEventListener('focus', () => { if (!q.value.trim()) showRecents(); else run(q.value.trim(), false); });
   const tryLink = async (text) => {
+    if (F.isAddress(text)) {
+      ++seq;
+      openMapPanel('<p class="rempty">주소 위치 찾는 중…</p>');
+      const g = await F.geocodeAddress(text).catch(() => null);
+      if (!g) { openMapPanel('<p class="rempty">주소를 찾지 못했어요. 우편번호(예: 105-0012)까지 넣어보세요.</p>'); return true; }
+      selectPlace(g);
+      return true;
+    }
     const info = F.parseGoogleLink(text);
     if (!info) return false;
     ++seq;
@@ -2142,7 +2352,7 @@ function setupMapSearch() {
   };
   q.addEventListener('paste', (e) => {
     const t = e.clipboardData?.getData('text');
-    if (!t || !F.hasGoogleLink(t)) return;
+    if (!t || !(F.hasGoogleLink(t) || F.isAddress(t))) return;
     e.preventDefault();
     q.value = t.replace(/\s+/g, ' ').trim();
     $('#mq-clear').hidden = false;
@@ -2150,15 +2360,16 @@ function setupMapSearch() {
   });
   q.addEventListener('input', async () => {
     $('#mq-clear').hidden = !q.value;
+    if (F.isAddress(q.value)) { ++seq; openMapPanel('<p class="rempty">🏠 주소예요. <b>검색</b> 또는 Enter를 누르면 그 위치로 가요.</p>'); return; }
     if (await tryLink(q.value)) return;
     run(q.value.trim(), false);
   });
   q.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); if (!F.hasGoogleLink(q.value)) run(q.value.trim(), true); }
+    if (e.key === 'Enter') { e.preventDefault(); if (F.isAddress(q.value)) tryLink(q.value); else if (!F.hasGoogleLink(q.value)) run(q.value.trim(), true); }
     if (e.key === 'Escape') { closeMapPanel(); q.blur(); }
   });
   $('#mq-clear').onclick = () => { q.value = ''; $('#mq-clear').hidden = true; $('#pcard').hidden = true; selMarker?.remove(); selMarker = null; q.focus(); showRecents(); };
-  $('#mq-go').onclick = () => run(q.value.trim(), true);
+  $('#mq-go').onclick = () => (F.isAddress(q.value) || F.hasGoogleLink(q.value) ? tryLink(q.value) : run(q.value.trim(), true));
   $$('#mchips button').forEach((b) => { b.onclick = () => runNearby(b.dataset.cat); });
   $('#research').onclick = () => { const k = S.mapCat; S.mapCat = null; runNearby(k); };
   $$('.langseg button').forEach((b) => { b.onclick = () => setMapLang(b.dataset.lang); });

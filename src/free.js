@@ -102,18 +102,24 @@ async function nominatim(q, bias) {
  * Enter로 찾거나 결과가 없으면 Nominatim도 함께 사용.
  */
 export async function search(q, bias, { full = false } = {}) {
-  let list = [];
-  if (hasHangul(q) || full) {
-    try { list = await nominatim(q, bias); } catch { /* Photon으로 */ }
-  }
-  if (!list.length || !hasHangul(q)) {
-    const ph = await photon(q, bias).catch((e) => { if (!list.length) throw e; return []; });
-    const seen = new Set(list.map((p) => p.id));
-    list = [...list, ...ph.filter((p) => !seen.has(p.id))];
-  }
+  // 두 검색 서버에 동시에 물어봐서 빠른 쪽 + 합쳐서 보여줌
+  const useNom = hasHangul(q) || full;
+  const [nom, ph] = await Promise.all([
+    useNom ? nominatim(q, bias).catch(() => []) : Promise.resolve([]),
+    photon(q, bias).catch((e) => (useNom ? [] : Promise.reject(e))),
+  ]);
+  const seen = new Set(nom.map((p) => p.id));
+  let list = [...nom, ...ph.filter((p) => !seen.has(p.id))];
   if (bias) list.forEach((p) => { p.dist = distance(bias, p); });
-  return remember(list.slice(0, 12));
+  if (!hasHangul(q) && bias) list.sort((a, b) => (a.dist > 200000) - (b.dist > 200000));
+  list = list.slice(0, 15);
+  // 같은 이름 지점이 여러 곳이면(체인점) 표시
+  const count = new Map();
+  for (const p of list) { const k = chainKey(p.name); count.set(k, (count.get(k) || 0) + 1); }
+  list.forEach((p) => { p.branches = count.get(chainKey(p.name)); });
+  return remember(list);
 }
+export function chainKey(name) { return String(name || '').replace(/[\s　]*[（(]?[^\s（(]*(?:店|支店|branch|Branch)[)）]?$/u, '').replace(/\s+/g, '').toLowerCase(); }
 
 export function fromResult(id) { return lastFeatures.get(id) || null; }
 export function keep(p) { lastFeatures.set(p.id, p); return p; }
@@ -274,7 +280,7 @@ export function parseGoogleLink(text) {
 // ---------- 짧은 공유 링크(maps.app.goo.gl) 풀기 ----------
 // 브라우저는 보안 규칙 때문에 구글 링크를 직접 열어볼 수 없어서, 공개 중계 서버로 링크가 가리키는 곳을 읽어옴.
 // (보내는 건 장소 링크뿐이에요. 하나가 안 되면 다음 서버로)
-async function fetchT(url, ms = 9000) {
+async function fetchT(url, ms = 7000) {
   const ac = new AbortController();
   const t = setTimeout(() => ac.abort(), ms);
   try { return await fetch(url, { signal: ac.signal }); } finally { clearTimeout(t); }
@@ -332,13 +338,14 @@ function infoFromPage({ finalUrl, html }) {
 
 /** 짧은 링크·좌표 없는 링크를 실제 장소 정보로 (실패하면 빈 객체) */
 export async function expandGoogleLink(url) {
-  for (const px of PROXIES) {
-    try {
-      const got = infoFromPage(await px(url));
-      if (got.lat != null || got.name) return got;
-    } catch { /* 다음 서버로 */ }
-  }
-  return {};
+  // 중계 서버들에 동시에 물어보고, 위치를 먼저 알려준 곳을 씀
+  const tries = PROXIES.map((px) => px(url).then(infoFromPage).then((got) => {
+    if (got.lat == null && !got.name) throw new Error('empty');
+    return got;
+  }));
+  const withLoc = Promise.any(tries.map((t) => t.then((g) => { if (g.lat == null) throw new Error('noloc'); return g; })));
+  try { return await withLoc; } catch { /* 위치는 없지만 이름이라도 */ }
+  try { return await Promise.any(tries); } catch { return {}; }
 }
 
 /** 링크 정보를 장소로: 좌표가 없으면 링크를 풀어서 읽고, 그래도 없으면 주소 → 이름으로 찾음 */
@@ -351,6 +358,10 @@ export async function resolveGoogleLink(info, bias) {
   let precision = lat != null ? 'exact' : 'none';
   let category = null;
   let icon = '📍';
+  if (lat == null && address && isAddress(address)) {
+    const g = await geocodeAddress(address).catch(() => null);
+    if (g) { lat = g.lat; lng = g.lng; precision = 'approx'; }
+  }
   if (lat == null) {
     const tries = [...new Set([address, name && address ? `${name} ${address}` : null, name].filter(Boolean))];
     for (const q of tries) {
@@ -373,4 +384,75 @@ export async function resolveGoogleLink(info, bias) {
     id, placeId: id, name: name || '구글지도 장소', main: name || '구글지도 장소', address: address || '', secondary: address || '',
     lat: lat ?? null, lng: lng ?? null, category, icon, mapsUrl: info.mapsUrl, precision, fromLink: true,
   });
+}
+
+// ---------- 주소로 바로 찾기 ----------
+// 예: "2 Chome-9-15 Shibadaimon, Minato City, Tokyo 105-0012 일본", "東京都港区芝大門2-9-15", "〒105-0012 …"
+const KANJI_NUM = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+export function isAddress(text) {
+  const t = String(text || '');
+  if (hasGoogleLink(t)) return false;
+  return /\d+\s*-?\s*chome/i.test(t) || /〒?\s*\d{3}-\d{4}/.test(t) || /丁目|番地|[都道府県].{1,6}[市区町村郡]/.test(t)
+    || /\d+-\d+(?:-\d+)?\s+[A-Za-z]+.*(?:City|Ward|-ku|-shi|Tokyo|Osaka|Kyoto)/i.test(t);
+}
+function parseBlock(t) {
+  let m = t.match(/(\d+)\s*-?\s*chome\s*[-‐ー−\s]*(\d+)?(?:\s*[-‐ー−]\s*(\d+))?/i);
+  if (m) return { chome: +m[1], ban: m[2] ? +m[2] : null, go: m[3] ? +m[3] : null };
+  m = t.match(/(\d+|[一二三四五六七八九十]+)丁目\s*(\d+)?(?:\s*[-番の]\s*(\d+))?/);
+  if (m) return { chome: /\d/.test(m[1]) ? +m[1] : (m[1].length === 2 && m[1][0] === '十' ? 10 + KANJI_NUM[m[1][1]] : KANJI_NUM[m[1]] || null), ban: m[2] ? +m[2] : null, go: m[3] ? +m[3] : null };
+  m = t.match(/(?:^|\s)(\d+)-(\d+)(?:-(\d+))?(?=\s|,|$)/);
+  if (m) return { chome: +m[1], ban: +m[2], go: m[3] ? +m[3] : null };
+  return {};
+}
+async function postal(code) {
+  const [a, b] = [code.slice(0, 3), code.slice(3)];
+  for (const base of ['https://madefor.github.io/postal-code-api', 'https://raw.githubusercontent.com/madefor/postal-code-api/gh-pages']) {
+    try {
+      const r = await fetchT(`${base}/api/v1/${a}/${b}.json`, 5000);
+      if (r.ok) return (await r.json()).data?.[0]?.ja || null;
+    } catch { /* 다음 */ }
+  }
+  return null;
+}
+async function gsi(q) {
+  const r = await fetchT(`https://msearch.gsi.go.jp/address-search/AddressSearch?q=${encodeURIComponent(q)}`, 6000);
+  if (!r.ok) throw new Error(String(r.status));
+  const list = await r.json();
+  const f = Array.isArray(list) ? list[0] : null;
+  if (!f) return null;
+  const [lng, lat] = f.geometry.coordinates;
+  return { lat, lng, title: f.properties?.title || q };
+}
+
+/** 주소 → 좌표. 일본 주소는 국토지리원(GSI) 주소 검색, 그 외/실패 시 Nominatim */
+export async function geocodeAddress(text) {
+  const t = String(text || '').normalize('NFKC').replace(/\s+/g, ' ').replace(/,?\s*(일본|Japan|日本)\s*$/i, '').trim();
+  const blk = parseBlock(t);
+  const tail = blk.chome ? `${blk.chome}丁目${blk.ban ? `${blk.ban}${blk.go ? `-${blk.go}` : ''}` : ''}` : '';
+  const hit = (g, q) => keep({
+    id: `a${g.lat},${g.lng}`, placeId: `a${g.lat},${g.lng}`, name: g.title, main: g.title, address: t, secondary: t,
+    lat: g.lat, lng: g.lng, category: '주소', icon: '🏠', precision: blk.ban && q.includes(String(blk.ban)) ? 'exact' : 'area', fromAddress: true,
+  });
+  const tryGsi = async (q) => { try { const g = await gsi(q); return g ? hit(g, q) : null; } catch { return null; } };
+  // 1) 한자 주소는 바로
+  if (/[\u3040-\u30ff\u4e00-\u9fff]/.test(t)) {
+    const r = await tryGsi(t.replace(/〒?\s*\d{3}-?\d{4}\s*/, ''));
+    if (r) return r;
+  }
+  // 2) 우편번호 → 동네 이름(한자) + 丁目·番 → GSI
+  const pc = t.match(/(\d{3})-?(\d{4})/);
+  if (pc) {
+    const ja = await postal(pc[1] + pc[2]);
+    if (ja) {
+      const town = `${ja.prefecture}${ja.address1}${ja.address2}${ja.address3 || ''}`.replace(/（.*?）/g, '');
+      const r = (await tryGsi(`${town}${tail}`)) || (tail ? await tryGsi(town) : null);
+      if (r) return r;
+    }
+  }
+  // 3) 마지막 수단: Nominatim (번지 없이도 한 번 더)
+  for (const q of [t, t.replace(/^[\d\s\-‐−chomeChome]+,?\s*/, '')]) {
+    const list = await nominatim(q, null).catch(() => []);
+    if (list[0]) return keep({ ...list[0], id: `a${list[0].lat},${list[0].lng}`, placeId: `a${list[0].lat},${list[0].lng}`, address: t, category: '주소', icon: '🏠', precision: 'area', fromAddress: true });
+  }
+  return null;
 }
