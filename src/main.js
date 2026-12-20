@@ -152,6 +152,13 @@ function closeSheet() {
   if (history.state?.sheet === sheets.length) history.back();
   else destroyTopSheet();
 }
+// level 개만 남기고 그 위의 시트를 모두 닫기
+function closeSheetsTo(level) {
+  const n = sheets.length - level;
+  if (n <= 0) return;
+  if (history.state?.sheet === sheets.length) history.go(-n);
+  else while (sheets.length > level) destroyTopSheet();
+}
 function closeAllSheets() {
   const n = sheets.length;
   if (!n) return;
@@ -424,7 +431,7 @@ async function renderTrip(tripId) {
       else S.shop.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() });
     }
     renderDays();
-    if (S.day === 'shop') renderPlan();
+    if (S.day === 'shop') { renderPlan(); renderMap(false); }
   }, (err) => console.error(err));
   cleanup.push(unsubShop);
 
@@ -542,9 +549,9 @@ function renderPlan() {
     if (hasLoc) num++;
     if (!isInbox && hasLoc && prev) {
       html += FREE ? freeSeg(prev, it)
-        : `<li class="seg" data-from="${prev.id}" data-to="${it.id}">${segShell(it.travelMode || 'TRANSIT')}</li>`;
+        : `<li class="seg" data-from="${prev.id}" data-to="${it.id}" data-ctx="seg:${prev.id}:${it.id}">${segShell(it.travelMode || 'TRANSIT')}</li>`;
     }
-    html += `<li class="item ${S.flash.has(it.id) ? 'flash' : ''}" data-id="${it.id}">
+    html += `<li class="item ${S.flash.has(it.id) ? 'flash' : ''}" data-id="${it.id}" data-ctx="item:${it.id}">
       <div class="time">${it.time ? esc(it.time) : '<span class="muted">--:--</span>'}</div>
       <button class="card" data-id="${it.id}">
         <div class="name">${hasLoc ? `<span class="num" style="background:${color}">${num}</span>` : '<span class="num memo">✎</span>'}${esc(it.name)}</div>
@@ -555,7 +562,7 @@ function renderPlan() {
     </li>`;
     if (hasLoc) prev = it;
   }
-  html += '</ol><div class="spacer"></div>';
+  html += `</ol>${list.length ? `<p class="muted small center ctx-hint">일정을 ${isDesktop() ? '오른쪽 클릭' : '길게 누르면'} 수정·날짜 옮기기·복제·삭제 메뉴가 나와요.</p>` : ''}<div class="spacer"></div>`;
   el.innerHTML = html;
   S.flash.clear();
 
@@ -577,7 +584,7 @@ function renderPlan() {
 function freeSeg(a, b) {
   const d = F.distance(a, b);
   const walkMin = Math.round((d * 1.3) / 75); // 실제 길은 직선보다 약 30% 길고, 1분에 약 75m 걷는다고 가정
-  return `<li class="seg free" data-from="${a.id}" data-to="${b.id}">
+  return `<li class="seg free" data-from="${a.id}" data-to="${b.id}" data-ctx="seg:${a.id}:${b.id}">
     <div class="seg-row">
       <button class="seg-main"><span class="seg-ico">📏</span><span class="seg-text">직선 <b>${fmtDist(Math.round(d))}</b>${d < 3000 ? ` <span class="muted">· 걸어서 약 ${walkMin < 60 ? `${walkMin}분` : fmtDur(walkMin * 60)}</span>` : ''}</span><span class="chev">›</span></button>
       <a class="seg-go" href="${G.directionsLink(a, b, 'TRANSIT')}" target="_blank" rel="noopener" title="구글지도 대중교통 길찾기">🚇 길찾기</a>
@@ -1007,18 +1014,7 @@ async function openItem(id) {
   };
   $('[data-a=delete]', f).onclick = async () => {
     const ok = await confirmSheet(`'${esc(item.name)}' 일정을 삭제할까요?`, '삭제', true);
-    if (!ok) return;
-    const snapshot = { ...S.items.get(id) };
-    delete snapshot.id;
-    S.myDeletes.add(id);
-    try {
-      await DB.removeItem(S.tripId, id);
-      closeAllSheets();
-      toast(`'${esc(item.name)}' 삭제했어요`, {
-        action: '되돌리기', ms: 6000,
-        onAction: () => DB.restoreItem(S.tripId, id, { ...snapshot, updatedBy: me.name, updatedById: me.id }).catch(() => toast('복구 실패')),
-      });
-    } catch { S.myDeletes.delete(id); toast('삭제하지 못했어요'); }
+    if (ok && await deleteItem(id)) closeAllSheets();
   };
   $('[data-a=reload]', f).onclick = () => {
     const cur = S.items.get(id);
@@ -1083,6 +1079,188 @@ async function linkPlace(id, placeId) {
 }
 
 // ------------------------------------------------------------------
+// 우클릭(컴퓨터) / 길게 누르기(휴대폰) 메뉴 — data-ctx="종류:id" 가 붙은 모든 블록
+// ------------------------------------------------------------------
+async function deleteItem(id) {
+  const item = S.items.get(id);
+  if (!item) return false;
+  const snapshot = { ...item };
+  delete snapshot.id;
+  S.myDeletes.add(id);
+  try {
+    await DB.removeItem(S.tripId, id);
+    toast(`'${esc(item.name)}' 삭제했어요`, {
+      action: '되돌리기', ms: 6000,
+      onAction: () => DB.restoreItem(S.tripId, id, { ...snapshot, updatedBy: me.name, updatedById: me.id }).catch(() => toast('복구 실패')),
+    });
+    return true;
+  } catch { S.myDeletes.delete(id); toast('삭제하지 못했어요'); return false; }
+}
+
+async function deleteNote(id) {
+  const n = S.notes.get(id);
+  if (!n) return false;
+  const backup = { title: n.title, body: n.body, order: n.order };
+  try {
+    await DB.removeNote(S.tripId, id);
+    toast(`'${esc(n.title)}' 메모를 삭제했어요`, { action: '되돌리기', ms: 6000, onAction: () => DB.addNote(S.tripId, backup, me) });
+    return true;
+  } catch { toast('삭제하지 못했어요'); return false; }
+}
+
+async function duplicateItem(id) {
+  const it = S.items.get(id);
+  if (!it) return;
+  const copy = { ...it };
+  for (const k of ['id', 'createdAt', 'updatedAt', 'updatedBy', 'updatedById']) delete copy[k];
+  copy.order = (it.order || Date.now()) + 0.5; // 바로 아래에 오도록
+  try { await DB.addItem(S.tripId, copy, me); toast(`'${esc(it.name)}' 복제했어요`); } catch { toast('복제하지 못했어요'); }
+}
+
+function moveItemDay(id) {
+  const it = S.items.get(id);
+  if (!it) return;
+  const days = tripDays();
+  const opts = [...days.map((d, i) => [d, `Day ${i + 1} · ${shortDay(d)}`]), ['', '📌 장소함 (날짜 미정)']];
+  const el = openSheet(`<h2 class="sheet-title">📅 '${esc(it.name)}' 날짜 옮기기</h2>
+    <ul class="pick-list">${opts.map(([d, l]) => `<li><button data-d="${d}" ${(it.day || '') === d ? 'class="on"' : ''}><b>${l}</b>${(it.day || '') === d ? '<small class="muted">지금 여기</small>' : ''}</button></li>`).join('')}</ul>`);
+  $$('[data-d]', el).forEach((b) => {
+    b.onclick = async () => {
+      const day = b.dataset.d || null;
+      closeSheet();
+      if ((it.day || null) === day) return;
+      try { await DB.updateItem(S.tripId, id, { day }, me); toast(`${dayLabel(day)}(으)로 옮겼어요`); } catch { toast('옮기지 못했어요'); }
+    };
+  });
+}
+
+function ctxActions(kind, a, b) {
+  if (kind === 'item') {
+    const it = S.items.get(a);
+    if (!it) return null;
+    const hasLoc = it.lat != null;
+    const url = it.mapsUrl || (hasLoc ? (FREE ? F.googlePlaceUrl(it) : G.placeLink(it)) : null);
+    return { title: it.name, list: [
+      ['✏️', '수정', () => openItem(a)],
+      ['📅', '날짜 옮기기', () => moveItemDay(a)],
+      ['📄', '복제', () => duplicateItem(a)],
+      ['📍', hasLoc ? '지도 위치 바꾸기' : '지도에 위치 연결', () => openSearch({ title: `'${it.name}' 장소 찾기`, initial: it.name.replace(/[✈️🏨()（）]/gu, ' ').trim(), onPick: (t) => linkPlace(a, t) })],
+      hasLoc && ['🗺', '지도에서 보기', () => { setView('map'); setTimeout(() => focusOnMap(it), 150); }],
+      url && ['🌐', '구글지도에서 열기', () => window.open(url, '_blank', 'noopener')],
+      ['🗑', '삭제', () => deleteItem(a), 'danger'],
+    ] };
+  }
+  if (kind === 'note') {
+    const n = S.notes.get(a);
+    if (!n) return null;
+    return { title: n.title, list: [
+      ['✏️', '편집', () => openNote(a)],
+      ['📄', '복제', () => DB.addNote(S.tripId, { title: `${n.title} (복사)`.slice(0, 100), body: n.body, order: (n.order || 0) + 0.5 }, me).then(() => toast('메모를 복제했어요'), () => toast('복제하지 못했어요'))],
+      ['📋', '내용 복사', () => navigator.clipboard?.writeText(`${n.title}\n${n.body || ''}`).then(() => toast('클립보드에 복사했어요'), () => toast('복사하지 못했어요'))],
+      ['🗑', '삭제', () => deleteNote(a), 'danger'],
+    ] };
+  }
+  if (kind === 'shop') {
+    const x = S.shop.get(a);
+    if (!x) return null;
+    const url = shopMapsUrl(x);
+    return { title: x.name, list: [
+      ['✏️', '수정', () => openShopItem(a)],
+      [x.done ? '↩️' : '✅', x.done ? '구매 취소' : '구매 완료', () => toggleShop(a)],
+      ['📍', x.placeName ? '살 곳 바꾸기' : '살 곳 추가', () => pickShopPlace(a)],
+      url && ['🌐', '가게를 구글지도에서 열기', () => window.open(url, '_blank', 'noopener')],
+      x.lat != null && !(x.itemId && S.items.has(x.itemId)) && ['📌', '살 곳을 장소함에도 추가', () => addShopPlaceToTrip(a)],
+      ['🗑', '삭제', () => deleteShop(a), 'danger'],
+    ] };
+  }
+  if (kind === 'seg') {
+    const from = S.items.get(a);
+    const to = S.items.get(b);
+    if (!from || !to) return null;
+    return { title: `${from.name} → ${to.name}`, list: [
+      ['🚇', '대중교통 길찾기', () => window.open(G.directionsLink(from, to, 'TRANSIT'), '_blank', 'noopener')],
+      ['🚶', '도보 길찾기', () => window.open(G.directionsLink(from, to, 'WALK'), '_blank', 'noopener')],
+      ['🚗', '자동차 길찾기', () => window.open(G.directionsLink(from, to, 'DRIVE'), '_blank', 'noopener')],
+    ] };
+  }
+  return null;
+}
+
+let ctxEl = null;
+let ctxOpenedAt = 0;
+function closeCtx() { ctxEl?.remove(); ctxEl = null; }
+function showCtx(spec, x, y) {
+  const acts = ctxActions(...spec.split(':'));
+  if (!acts) return;
+  closeCtx();
+  ctxOpenedAt = Date.now();
+  navigator.vibrate?.(15);
+  const list = acts.list.filter(Boolean);
+  ctxEl = document.createElement('div');
+  ctxEl.className = 'ctx-menu';
+  ctxEl.setAttribute('role', 'menu');
+  ctxEl.innerHTML = `<div class="ctx-title">${esc(acts.title)}</div>${list.map(([ico, label, , cls], i) => `<button role="menuitem" data-i="${i}" class="${cls || ''}"><span>${ico}</span>${esc(label)}</button>`).join('')}`;
+  document.body.appendChild(ctxEl);
+  const r = ctxEl.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  ctxEl.style.left = `${Math.max(8, Math.min(x, vw - r.width - 8))}px`;
+  ctxEl.style.top = `${Math.max(8, y + r.height > vh - 8 ? y - r.height : y)}px`;
+  $$('button', ctxEl).forEach((btn) => {
+    btn.onclick = (e) => { e.stopPropagation(); const fn = list[+btn.dataset.i][2]; closeCtx(); fn(); };
+  });
+  $('button', ctxEl)?.focus({ preventScroll: true });
+}
+
+function setupContextMenu() {
+  document.addEventListener('contextmenu', (e) => {
+    if (ctxEl?.contains(e.target)) { e.preventDefault(); return; }
+    const t = e.target.closest('[data-ctx]');
+    if (!t || e.target.closest('input, textarea, a[href]')) return;
+    e.preventDefault();
+    if (Date.now() - ctxOpenedAt < 600) return; // 길게 누르기로 이미 열림
+    showCtx(t.dataset.ctx, e.clientX, e.clientY);
+  });
+  // iOS 등 contextmenu 가 안 뜨는 휴대폰용 길게 누르기
+  let timer = null;
+  let start = null;
+  let fired = false;
+  document.addEventListener('touchstart', (e) => {
+    fired = false;
+    const t = e.target.closest('[data-ctx]');
+    if (!t || e.touches.length > 1 || e.target.closest('input, textarea')) return;
+    const p = e.touches[0];
+    start = { x: p.clientX, y: p.clientY };
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      if (Date.now() - ctxOpenedAt < 600) return;
+      fired = true;
+      showCtx(t.dataset.ctx, start.x, start.y);
+    }, 520);
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!timer || !start) return;
+    const p = e.touches[0];
+    if (Math.abs(p.clientX - start.x) > 10 || Math.abs(p.clientY - start.y) > 10) { clearTimeout(timer); timer = null; }
+  }, { passive: true });
+  document.addEventListener('touchend', (e) => {
+    clearTimeout(timer); timer = null;
+    if (fired) { e.preventDefault(); fired = false; } // 메뉴를 연 뒤 손을 떼도 항목이 열리지 않게
+  });
+  document.addEventListener('click', (e) => {
+    if (!ctxEl) return;
+    if (ctxEl.contains(e.target)) return;
+    e.preventDefault(); e.stopPropagation(); closeCtx();
+  }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCtx(); });
+  window.addEventListener('resize', closeCtx);
+  document.addEventListener('scroll', closeCtx, true);
+  window.addEventListener('hashchange', closeCtx);
+}
+setupContextMenu();
+
+// ------------------------------------------------------------------
 // 여행 메모 (항공·숙소, 구매목록, 취향 등)
 // ------------------------------------------------------------------
 function linkify(text) {
@@ -1094,7 +1272,7 @@ function renderNotes(el) {
   el.innerHTML = `<div class="day-head"><div><h2 style="--c:#475569">📝 메모</h2>
       <p class="muted">항공·숙소, 구매목록, 취향 등 함께 보는 메모</p></div>
       <button class="btn small" id="add-note">＋ 메모</button></div>
-    ${notes.length ? notes.map((n) => `<article class="note-card" data-id="${n.id}">
+    ${notes.length ? notes.map((n) => `<article class="note-card" data-id="${n.id}" data-ctx="note:${n.id}">
         <header><h3>${esc(n.title)}</h3><button class="btn small ghost" data-edit="${n.id}">편집</button></header>
         <div class="note-body">${linkify(n.body || '')}</div>
         ${n.updatedBy ? `<div class="by muted">${esc(n.updatedBy)}</div>` : ''}
@@ -1133,13 +1311,7 @@ function openNote(id) {
   if (del) {
     del.onclick = async () => {
       const ok = await confirmSheet(`'${esc(n.title)}' 메모를 삭제할까요?`, '삭제', true);
-      if (!ok) return;
-      const backup = { title: n.title, body: n.body, order: n.order };
-      try {
-        await DB.removeNote(S.tripId, id);
-        closeAllSheets();
-        toast('메모를 삭제했어요', { action: '되돌리기', ms: 6000, onAction: () => DB.addNote(S.tripId, backup, me) });
-      } catch { toast('삭제하지 못했어요'); }
+      if (ok && await deleteNote(id)) closeAllSheets();
     };
   }
 }
@@ -1155,6 +1327,91 @@ function knownNames() {
   return [...set].filter(Boolean);
 }
 
+const NO_PLACE = { placeName: null, placeId: null, placeAddress: null, lat: null, lng: null, mapsUrl: null, itemId: null };
+function shopMapsUrl(x) {
+  if (x.mapsUrl) return x.mapsUrl;
+  if (x.lat != null) return F.googlePlaceUrl({ name: x.placeName, lat: x.lat, lng: x.lng });
+  return null;
+}
+function placeChip(x) {
+  if (!x.placeName) return '';
+  const url = shopMapsUrl(x);
+  return url ? `<a class="place-chip" href="${esc(url)}" target="_blank" rel="noopener" title="구글지도에서 보기">📍 ${esc(x.placeName)}</a>`
+    : `<span class="place-chip">📍 ${esc(x.placeName)}</span>`;
+}
+
+/**
+ * 살 수 있는 곳 고르기: 가게 검색 또는 일정에 있는 장소에서 선택.
+ * 고르면 onChosen({ placeName, lat, lng, ... }) 를 부르고, 연결 해제는 onChosen(NO_PLACE).
+ */
+function choosePlace({ thing, initial, current }, onChosen) {
+  const places = [...S.items.values()].filter((i) => i.lat != null)
+    .sort((a, b) => (a.day || 'zzzz').localeCompare(b.day || 'zzzz') || (a.time || '').localeCompare(b.time || ''));
+  const el = openSheet(`<div class="choose-place">
+      <h2 class="sheet-title">📍 ${thing ? `'${esc(thing)}' ` : ''}어디서 살 수 있나요?</h2>
+      ${current ? `<p class="info">지금 연결된 곳: <b>${esc(current)}</b></p>` : ''}
+      <button class="btn primary block" id="cp-search">🔍 가게·매장 검색해서 고르기</button>
+      ${places.length ? `<h3 class="form-title">일정에 있는 장소에서 고르기</h3>
+        <ul class="pick-list">${places.map((i) => `<li><button data-item="${i.id}"><b>${esc(i.name)}</b><small class="muted">${esc(dayLabel(i.day))}${i.time ? ` ${esc(i.time)}` : ''}${i.address ? ` · ${esc(i.address)}` : ''}</small></button></li>`).join('')}</ul>` : ''}
+      ${current ? '<button class="btn block ghost danger" id="cp-clear">연결 해제</button>' : ''}
+    </div>`, { className: 'tall' });
+  $('#cp-search', el).onclick = () => openSearch({
+    title: thing ? `'${thing}' 살 곳 검색` : '살 곳 검색',
+    initial: initial || '',
+    onPick: async (target) => {
+      try {
+        const p = FREE ? target : await G.placeDetails(target);
+        const mapsUrl = FREE ? F.googlePlaceUrl(p) : (p.mapsUrl || null);
+        onChosen({ placeName: (p.name || '').slice(0, 200), placeId: FREE ? null : (p.placeId || null), placeAddress: p.address || null, lat: p.lat ?? null, lng: p.lng ?? null, mapsUrl, itemId: null }, { fromSearch: true, place: p });
+      } catch (err) { toast(`장소를 불러오지 못했어요: ${esc(err.message)}`); }
+    },
+  });
+  $$('[data-item]', el).forEach((b) => {
+    b.onclick = () => {
+      const i = S.items.get(b.dataset.item);
+      if (!i) return;
+      onChosen({ placeName: i.name.slice(0, 200), placeId: i.placeId || null, placeAddress: i.address || null, lat: i.lat, lng: i.lng, mapsUrl: i.mapsUrl || (FREE ? F.googlePlaceUrl(i) : null), itemId: i.id });
+    };
+  });
+  const clr = $('#cp-clear', el);
+  if (clr) clr.onclick = () => onChosen(NO_PLACE);
+}
+
+// 쇼핑 항목에 살 곳을 바로 연결 (목록·우클릭 메뉴·추가 직후 알림에서 사용)
+function pickShopPlace(id) {
+  const x = S.shop.get(id);
+  if (!x) return;
+  choosePlace({ thing: x.name, initial: x.store || '', current: x.placeName }, async (place, opt = {}) => {
+    const patch = { ...place };
+    if (place.placeName && !x.store) patch.store = place.placeName.slice(0, 50);
+    try {
+      await DB.updateShop(S.tripId, id, patch, me);
+      closeAllSheets();
+      if (!place.placeName) { toast('살 곳 연결을 해제했어요'); return; }
+      if (opt.fromSearch) {
+        toast(`'${esc(x.name)}' → 📍 ${esc(place.placeName)}`, {
+          action: '장소함에도 추가', ms: 6000,
+          onAction: () => addShopPlaceToTrip(id),
+        });
+      } else toast(`'${esc(x.name)}' → 📍 ${esc(place.placeName)}`);
+    } catch (err) { console.error(err); toast('저장하지 못했어요'); }
+  });
+}
+
+// 살 곳을 📌 장소함(일정)에도 넣어 지도·동선에서 보이게
+async function addShopPlaceToTrip(id) {
+  const x = S.shop.get(id);
+  if (!x || x.lat == null) return;
+  try {
+    const ref = await DB.addItem(S.tripId, {
+      day: null, time: null, name: x.placeName, note: `🛍 살 것: ${x.name}`,
+      placeId: x.placeId || null, address: x.placeAddress || null, lat: x.lat, lng: x.lng, mapsUrl: shopMapsUrl(x),
+    }, me);
+    await DB.updateShop(S.tripId, id, { itemId: ref.id }, me);
+    toast(`📌 장소함에 '${esc(x.placeName)}'을(를) 넣었어요`);
+  } catch (err) { console.error(err); toast('추가하지 못했어요'); }
+}
+
 function renderShop(el) {
   const all = [...S.shop.values()];
   const done = all.filter((x) => x.done).length;
@@ -1162,7 +1419,7 @@ function renderShop(el) {
     .sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || (a.order || 0) - (b.order || 0));
   const groups = new Map();
   for (const x of list) {
-    const k = x.store || '구매처 미정';
+    const k = x.store || x.placeName || '구매처 미정';
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(x);
   }
@@ -1173,42 +1430,66 @@ function renderShop(el) {
     <form class="shop-add" id="shop-add"><input name="name" maxlength="200" placeholder="살 것 입력 후 추가 (예: 칼디 녹여마시는초코)" autocomplete="off" enterkeyhint="done"><button class="btn primary">추가</button></form>
     <div class="shop-filter">${[['todo', `살 것 ${all.length - done}`], ['done', `산 것 ${done}`], ['all', `전체 ${all.length}`]].map(([k, l]) => `<button data-f="${k}" class="${S.shopFilter === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${list.length ? keys.map((k) => `<section class="shop-group"><h3>${esc(k)}</h3><ul class="shop-list">${groups.get(k).map((x) => `
-      <li class="shop-row ${x.done ? 'done' : ''}" data-id="${x.id}">
+      <li class="shop-row ${x.done ? 'done' : ''}" data-id="${x.id}" data-ctx="shop:${x.id}">
         <button class="shop-check" data-toggle="${x.id}" aria-label="${x.done ? '구매 취소' : '구매 완료'}">${x.done ? '✓' : ''}</button>
-        <button class="shop-main" data-edit="${x.id}"><b>${esc(x.name)}</b>${x.who || x.note ? `<small>${[x.who ? `👤 ${esc(x.who)}` : '', x.note ? esc(x.note) : ''].filter(Boolean).join(' · ')}</small>` : ''}</button>
+        <div class="shop-body">
+          <button class="shop-main" data-edit="${x.id}"><b>${esc(x.name)}</b>${x.who || x.note ? `<small>${[x.who ? `👤 ${esc(x.who)}` : '', x.note ? esc(x.note) : ''].filter(Boolean).join(' · ')}</small>` : ''}</button>
+          ${x.placeName ? placeChip(x) : ''}
+        </div>
+        ${x.placeName ? '' : `<button class="shop-pin" data-pin="${x.id}" title="살 곳 추가" aria-label="살 곳 추가">📍<span>살 곳</span></button>`}
       </li>`).join('')}</ul></section>`).join('')
     : `<div class="empty"><div class="big">🛍</div><p>${S.shopFilter === 'done' ? '아직 산 게 없어요.' : S.shopFilter === 'todo' && all.length ? '다 샀어요! 🎉' : '위 입력칸에 살 것을 적어보세요.'}</p></div>`}
+    ${all.length ? `<p class="muted small center">항목을 ${isDesktop() ? '오른쪽 클릭' : '길게 누르면'} 수정·삭제·살 곳 연결 메뉴가 나와요.</p>` : ''}
     <div class="spacer"></div>`;
   const f = $('#shop-add', el);
-  f.onsubmit = async (e) => {
+  f.onsubmit = (e) => {
     e.preventDefault();
     const name = f.name.value.trim();
     if (!name) return;
     f.name.value = '';
     const store = STORE_SUGGEST.find((st) => name.startsWith(st)) || null;
-    try { await DB.addShop(S.tripId, { name, store, who: me.name }, me); } catch { toast('추가하지 못했어요'); }
+    const { id, done: saved } = DB.addShop(S.tripId, { name, store, who: me.name }, me);
+    saved.catch(() => toast('추가하지 못했어요'));
+    toast(`'${esc(name)}' 추가했어요`, { action: '📍 살 곳 추가', ms: 5000, onAction: () => pickShopPlace(id) });
     setTimeout(() => $('#shop-add input')?.focus(), 50);
   };
   $$('[data-f]', el).forEach((b) => { b.onclick = () => { S.shopFilter = b.dataset.f; renderShop(el); }; });
-  $$('[data-toggle]', el).forEach((b) => {
-    b.onclick = () => {
-      const x = S.shop.get(b.dataset.toggle);
-      if (!x) return;
-      DB.updateShop(S.tripId, x.id, { done: !x.done }, me).catch(() => toast('바꾸지 못했어요'));
-      if (!x.done) toast(`'${esc(x.name)}' 구매 완료!`);
-    };
-  });
+  $$('[data-toggle]', el).forEach((b) => { b.onclick = () => toggleShop(b.dataset.toggle); });
   $$('[data-edit]', el).forEach((b) => { b.onclick = () => openShopItem(b.dataset.edit); });
+  $$('[data-pin]', el).forEach((b) => { b.onclick = () => pickShopPlace(b.dataset.pin); });
+}
+
+function toggleShop(id) {
+  const x = S.shop.get(id);
+  if (!x) return;
+  DB.updateShop(S.tripId, x.id, { done: !x.done }, me).catch(() => toast('바꾸지 못했어요'));
+  if (!x.done) toast(`'${esc(x.name)}' 구매 완료!`);
+}
+
+async function deleteShop(id) {
+  const x = S.shop.get(id);
+  if (!x) return;
+  const backup = {};
+  for (const k of ['name', 'store', 'who', 'note', 'done', 'order', ...Object.keys(NO_PLACE)]) if (x[k] != null) backup[k] = x[k];
+  try {
+    await DB.removeShop(S.tripId, id);
+    toast(`'${esc(x.name)}' 삭제했어요`, { action: '되돌리기', ms: 6000, onAction: () => DB.addShop(S.tripId, backup, me) });
+    return true;
+  } catch { toast('삭제하지 못했어요'); return false; }
 }
 
 function openShopItem(id) {
   const x = id ? S.shop.get(id) : { name: '', store: '', who: me.name, note: '' };
   if (!x) return;
+  let place = {};
+  for (const k of Object.keys(NO_PLACE)) place[k] = x[k] ?? null;
   const el = openSheet(`<form class="form">
       <h2 class="sheet-title">${id ? '쇼핑 항목 편집' : '살 것 추가'}</h2>
       <label>무엇을<input name="name" maxlength="200" value="${esc(x.name)}" placeholder="예: 아누아 나이아신아마이드 10% 세럼" required></label>
       <label>어디서<input name="store" maxlength="50" value="${esc(x.store || '')}" placeholder="예: 돈키호테" list="store-list"></label>
       <datalist id="store-list">${STORE_SUGGEST.map((st) => `<option value="${esc(st)}">`).join('')}</datalist>
+      <div class="field-label">살 수 있는 곳 (지도)</div>
+      <div class="place-pick" id="place-pick"></div>
       <label>누가 원해요<input name="who" maxlength="40" value="${esc(x.who || '')}" list="who-list"></label>
       <datalist id="who-list">${knownNames().map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
       <label>메모<input name="note" maxlength="1000" value="${esc(x.note || '')}" placeholder="수량, 맛, 가격 등"></label>
@@ -1218,28 +1499,33 @@ function openShopItem(id) {
       </div>
     </form>`);
   const f = $('form', el);
+  const myLevel = sheets.length;
+  const pp = $('#place-pick', el);
+  const drawPlace = () => {
+    pp.innerHTML = place.placeName
+      ? `${placeChip(place)}<button type="button" class="btn small ghost" data-a="pick">바꾸기</button>`
+      : '<button type="button" class="btn small block" data-a="pick">📍 지도에서 살 곳 찾기 / 일정 장소에서 고르기</button>';
+    $('[data-a=pick]', pp).onclick = () => choosePlace({ thing: f.name.value.trim(), initial: f.store.value.trim(), current: place.placeName }, (chosen) => {
+      place = { ...chosen };
+      if (chosen.placeName && !f.store.value.trim()) f.store.value = chosen.placeName.slice(0, 50);
+      closeSheetsTo(myLevel); // 고르기·검색 시트만 닫고 편집 시트로 돌아오기
+      drawPlace();
+    });
+  };
+  drawPlace();
   if (!id) setTimeout(() => f.name.focus(), 250);
   f.onsubmit = async (e) => {
     e.preventDefault();
-    const data = { name: f.name.value.trim(), store: f.store.value.trim() || null, who: f.who.value.trim() || null, note: f.note.value.trim() || null };
+    const data = { name: f.name.value.trim(), store: f.store.value.trim() || null, who: f.who.value.trim() || null, note: f.note.value.trim() || null, ...place };
     if (!data.name) return;
     try {
       if (id) await DB.updateShop(S.tripId, id, data, me);
-      else await DB.addShop(S.tripId, data, me);
+      else DB.addShop(S.tripId, data, me).done.catch(() => toast('저장하지 못했어요'));
       closeSheet();
     } catch (err) { console.error(err); toast('저장하지 못했어요'); }
   };
   const del = $('[data-a=delete]', f);
-  if (del) {
-    del.onclick = async () => {
-      const backup = { name: x.name, store: x.store, who: x.who, note: x.note, done: x.done, order: x.order };
-      try {
-        await DB.removeShop(S.tripId, id);
-        closeSheet();
-        toast(`'${esc(x.name)}' 삭제했어요`, { action: '되돌리기', ms: 6000, onAction: () => DB.addShop(S.tripId, backup, me) });
-      } catch { toast('삭제하지 못했어요'); }
-    };
-  }
+  if (del) del.onclick = async () => { if (await deleteShop(id)) closeSheet(); };
 }
 
 function refreshOpenItem(data) {
@@ -1322,11 +1608,26 @@ function renderLeaflet(refit) {
       const label = day === 'inbox' ? '•' : String(n);
       const size = focus ? 30 : 22;
       const icon = L.divIcon({ className: '', html: pinEl(label, dayColor(day), !focus).outerHTML, iconSize: [size, size], iconAnchor: [size / 2, size] });
-      L.marker([it.lat, it.lng], { icon, title: it.name, zIndexOffset: focus ? 1000 : 0 }).on('click', () => openItem(it.id)).addTo(lfLayer);
+      L.marker([it.lat, it.lng], { icon, title: it.name, zIndexOffset: focus ? 1000 : 0 })
+        .on('click', () => openItem(it.id))
+        .on('contextmenu', (ev) => { L.DomEvent.stop(ev); const oe = ev.originalEvent; showCtx(`item:${it.id}`, oe.clientX, oe.clientY); })
+        .addTo(lfLayer);
       if (focus || S.showAllOnMap) pts.push([it.lat, it.lng]);
     }
     if (day !== 'inbox' && focus && path.length >= 2) {
       L.polyline(path, { color: dayColor(day), weight: 3, opacity: 0.8, dashArray: '6 8' }).addTo(lfLayer);
+    }
+  }
+  // 쇼핑 탭에서는 살 곳을 🛍 핀으로
+  if (S.day === 'shop') {
+    for (const x of S.shop.values()) {
+      if (x.lat == null) continue;
+      const icon = L.divIcon({ className: '', html: pinEl('🛍', x.done ? '#94a3b8' : '#0d9488', false).outerHTML, iconSize: [30, 30], iconAnchor: [15, 30] });
+      L.marker([x.lat, x.lng], { icon, title: `${x.name} · ${x.placeName}`, zIndexOffset: 1000 })
+        .on('click', () => openShopItem(x.id))
+        .on('contextmenu', (ev) => { L.DomEvent.stop(ev); const oe = ev.originalEvent; showCtx(`shop:${x.id}`, oe.clientX, oe.clientY); })
+        .addTo(lfLayer);
+      pts.push([x.lat, x.lng]);
     }
   }
   const key = `${S.day}|${S.showAllOnMap}|${pts.length}`;
@@ -1434,6 +1735,7 @@ function renderMap(refit) {
         zIndex: focus ? 10 : 1,
       });
       mk.addListener('click', () => openItem(it.id));
+      mk.content.dataset.ctx = `item:${it.id}`;
       markers.push(mk);
       if (focus || S.showAllOnMap) { bounds.extend(pos); count++; }
     }
@@ -1442,6 +1744,17 @@ function renderMap(refit) {
         map, path, strokeOpacity: 0, zIndex: 1,
         icons: [{ icon: { path: 'M 0,-1 0,1', strokeOpacity: 0.8, strokeColor: dayColor(day), scale: 3 }, offset: '0', repeat: '12px' }],
       });
+    }
+  }
+  if (S.day === 'shop') {
+    for (const x of S.shop.values()) {
+      if (x.lat == null) continue;
+      const pos = { lat: x.lat, lng: x.lng };
+      const mk = new AdvancedMarkerElement({ map, position: pos, title: `${x.name} · ${x.placeName}`, content: pinEl('🛍', x.done ? '#94a3b8' : '#0d9488', false), zIndex: 10 });
+      mk.content.dataset.ctx = `shop:${x.id}`;
+      mk.addListener('click', () => openShopItem(x.id));
+      markers.push(mk);
+      bounds.extend(pos); count++;
     }
   }
   const key = `${S.day}|${S.showAllOnMap}|${count}`;

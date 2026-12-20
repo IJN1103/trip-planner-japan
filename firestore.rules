@@ -73,11 +73,18 @@ service cloud.firestore {
       // 쇼핑 목록
       match /shopping/{shopId} {
         allow read: if true;
-        allow create, update: if request.resource.data.keys().hasOnly(['name', 'store', 'who', 'note', 'done', 'order', 'createdAt', 'updatedAt', 'updatedBy', 'updatedById'])
+        allow create, update: if request.resource.data.keys().hasOnly(['name', 'store', 'who', 'note', 'done', 'order', 'createdAt', 'updatedAt', 'updatedBy', 'updatedById',
+            'placeName', 'placeId', 'placeAddress', 'lat', 'lng', 'mapsUrl', 'itemId'])
           && isStr(request.resource.data.name, 200) && request.resource.data.name.size() > 0
           && optStr(request.resource.data, 'store', 50)
           && optStr(request.resource.data, 'who', 40)
           && optStr(request.resource.data, 'note', 1000)
+          && optStr(request.resource.data, 'placeName', 200)
+          && optStr(request.resource.data, 'placeId', 300)
+          && optStr(request.resource.data, 'placeAddress', 500)
+          && optStr(request.resource.data, 'mapsUrl', 500)
+          && optStr(request.resource.data, 'itemId', 40)
+          && optNum(request.resource.data, 'lat') && optNum(request.resource.data, 'lng')
           && (!('done' in request.resource.data) || request.resource.data.done is bool)
           && optNum(request.resource.data, 'order')
           && optStr(request.resource.data, 'updatedBy', 40)

@@ -132,12 +132,19 @@ export function removeNote(tripId, id) {
 export function watchShopping(tripId, cb, onErr) {
   return onSnapshot(collection(db, 'trips', tripId, 'shopping'), cb, onErr);
 }
+const SHOP_PLACE = ['placeName', 'placeId', 'placeAddress', 'lat', 'lng', 'mapsUrl', 'itemId'];
+/** 쇼핑 항목 추가. id를 바로 알 수 있게 { id, done(Promise) } 를 돌려줍니다. */
 export function addShop(tripId, data, me) {
-  return addDoc(collection(db, 'trips', tripId, 'shopping'), clean({
+  const ref = doc(collection(db, 'trips', tripId, 'shopping'));
+  const place = {};
+  for (const k of SHOP_PLACE) if (data[k] != null) place[k] = data[k];
+  const done = setDoc(ref, clean({
     name: data.name, store: data.store || null, who: data.who || null, note: data.note || null,
+    ...place,
     done: !!data.done, order: data.order ?? Date.now(),
     createdAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: me.name, updatedById: me.id,
   }));
+  return { id: ref.id, done };
 }
 export function updateShop(tripId, id, data, me) {
   return updateDoc(doc(db, 'trips', tripId, 'shopping', id), {
