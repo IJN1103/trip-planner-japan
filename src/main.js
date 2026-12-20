@@ -13,7 +13,23 @@ const COLORS = ['#ff6b4a', '#2f80ed', '#16a34a', '#a855f7', '#f59e0b', '#0ea5e9'
 const DAY_COLORS = ['#ff6b4a', '#2f80ed', '#16a34a', '#a855f7', '#f59e0b', '#0ea5e9', '#e11d48', '#14b8a6', '#64748b', '#d946ef'];
 const MODE_ICON = { TRANSIT: '🚇', WALK: '🚶', DRIVE: '🚗' };
 const MODE_LABEL = { TRANSIT: '대중교통', WALK: '도보', DRIVE: '자동차' };
-const isDesktop = () => window.matchMedia('(min-width: 900px)').matches;
+// 화면 모드: auto(화면 폭에 맞춤) / mobile(컴퓨터에서도 휴대폰 화면) / desktop
+const wideScreen = () => window.matchMedia('(min-width: 900px)').matches;
+const layoutPref = () => localStorage.getItem('tp.layout') || 'auto';
+const isDesktop = () => document.documentElement.classList.contains('desk');
+function applyLayout() {
+  const pref = layoutPref();
+  const desk = pref === 'desktop' || (pref === 'auto' && wideScreen());
+  document.documentElement.classList.toggle('desk', desk);
+  document.documentElement.classList.toggle('frame', !desk && wideScreen());
+}
+function setLayout(pref) {
+  const before = isDesktop();
+  localStorage.setItem('tp.layout', pref);
+  applyLayout();
+  if (before !== isDesktop()) route(); // 지도 등 화면 구성을 다시 그림
+}
+applyLayout();
 
 function parseDay(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }
 function fmtDay(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
@@ -191,8 +207,13 @@ function route() {
   while (sheets.length) destroyTopSheet();
   const m = location.hash.match(/^#\/t\/([A-Za-z0-9]+)/);
   if (!DB.configured) return renderSetupNeeded();
-  if (m) renderTrip(m[1]);
-  else renderHome();
+  if (m) return renderTrip(m[1]);
+  // 사이트에 들어오면 우리 여행(도쿄)을 바로 보여줌. 여행 목록은 #/home
+  if (location.hash !== '#/home' && FEATURED.length) {
+    location.replace(`#/t/${FEATURED[0].id}`);
+    return;
+  }
+  renderHome();
 }
 window.addEventListener('hashchange', route);
 
@@ -266,7 +287,7 @@ function renderHome() {
 const S = {
   tripId: null, trip: null, items: new Map(), loaded: false,
   day: null, view: 'plan', showAllOnMap: false,
-  presence: [], myDeletes: new Set(), openItemId: null, flash: new Set(), notes: new Map(),
+  presence: [], myDeletes: new Set(), openItemId: null, flash: new Set(), notes: new Map(), shop: new Map(), shopFilter: 'todo',
 };
 
 function itemsOn(day) {
@@ -299,17 +320,21 @@ function dayLabel(day) {
 }
 
 async function renderTrip(tripId) {
-  Object.assign(S, { tripId, trip: null, items: new Map(), notes: new Map(), loaded: false, day: null, presence: [], openItemId: null });
+  Object.assign(S, { tripId, trip: null, items: new Map(), notes: new Map(), shop: new Map(), loaded: false, day: null, presence: [], openItemId: null });
   S.view = sessionStorage.getItem('tp.view') || 'plan';
+  const featured = FEATURED.some((f) => f.id === tripId);
   $('#app').innerHTML = `<div class="trip view-${S.view}" id="trip">
     <header class="topbar">
-      <a class="icon-btn" href="#/" aria-label="홈">‹</a>
+      ${featured ? '<span style="width:8px"></span>' : '<a class="icon-btn" href="#/home" aria-label="여행 목록">‹</a>'}
       <div class="title" id="trip-title"><h1>불러오는 중…</h1><small></small></div>
       <div class="presence" id="presence"></div>
-      <button class="icon-btn" id="share-btn" aria-label="공유">⤴</button>
-      <button class="icon-btn" id="settings-btn" aria-label="설정">⋯</button>
+      <div class="viewseg" role="tablist">
+        <button data-view="plan" class="${S.view === 'plan' ? 'on' : ''}">🗓 일정</button>
+        <button data-view="map" class="${S.view === 'map' ? 'on' : ''}">🗺 지도</button>
+      </div>
+      ${wideScreen() ? `<button class="icon-btn layout-btn" id="layout-btn" title="${isDesktop() ? '모바일 화면으로 보기' : '데스크톱 화면으로 보기'}">${isDesktop() ? '📱' : '🖥'}</button>` : ''}
+      <button class="icon-btn" id="settings-btn" aria-label="설정·공유">⋯</button>
     </header>
-    <nav class="days" id="days"></nav>
     <main class="body">
       <section class="plan" id="plan"><div class="loading">불러오는 중…</div></section>
       <section class="mapwrap" id="mapwrap">
@@ -318,16 +343,14 @@ async function renderTrip(tripId) {
         <label class="map-toggle"><input type="checkbox" id="all-days"> 모든 날짜 표시</label>
       </section>
     </main>
-    <nav class="tabs">
-      <button data-view="plan" class="${S.view === 'plan' ? 'on' : ''}"><span>🗓</span>일정</button>
-      <button data-view="map" class="${S.view === 'map' ? 'on' : ''}"><span>🗺</span>지도</button>
-    </nav>
-    <button class="fab" id="fab" aria-label="장소 추가">＋</button>
+    <nav class="days" id="days"></nav>
+    <button class="fab" id="fab" aria-label="추가">＋</button>
   </div>`;
 
-  $$('.tabs button').forEach((b) => { b.onclick = () => setView(b.dataset.view); });
-  $('#fab').onclick = () => (S.day === 'notes' ? openNote(null) : openSearch());
-  $('#share-btn').onclick = shareTrip;
+  $$('.viewseg button').forEach((b) => { b.onclick = () => setView(b.dataset.view); });
+  $('#fab').onclick = () => (S.day === 'notes' ? openNote(null) : S.day === 'shop' ? openShopItem(null) : openSearch());
+  const lb = $('#layout-btn');
+  if (lb) lb.onclick = () => { setLayout(isDesktop() ? 'mobile' : 'desktop'); toast(isDesktop() ? '데스크톱 화면으로 바꿨어요' : '모바일 화면으로 바꿨어요'); };
   $('#settings-btn').onclick = openSettings;
   $('#all-days').onchange = (e) => { S.showAllOnMap = e.target.checked; renderMap(true); };
   setupSwipe();
@@ -388,6 +411,16 @@ async function renderTrip(tripId) {
   }, (err) => console.error(err));
   cleanup.push(unsubNotes);
 
+  const unsubShop = DB.watchShopping(tripId, (snap) => {
+    for (const ch of snap.docChanges()) {
+      if (ch.type === 'removed') S.shop.delete(ch.doc.id);
+      else S.shop.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() });
+    }
+    renderDays();
+    if (S.day === 'shop') renderPlan();
+  }, (err) => console.error(err));
+  cleanup.push(unsubShop);
+
   // 접속자 표시 (25초마다 갱신)
   const beat = () => { if (document.visibilityState === 'visible') DB.heartbeat(tripId, me).catch(() => {}); };
   beat();
@@ -412,7 +445,7 @@ function setView(v) {
   const t = $('#trip');
   t.classList.toggle('view-plan', v === 'plan');
   t.classList.toggle('view-map', v === 'map');
-  $$('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  $$('.viewseg button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
   if (v === 'map') { initMap(); setTimeout(() => renderMap(true), 50); }
 }
 
@@ -430,7 +463,7 @@ function renderPresence() {
 function renderAll() {
   if (!S.trip) return;
   const days = tripDays();
-  const special = (d) => d === 'inbox' || d === 'notes';
+  const special = (d) => d === 'inbox' || d === 'notes' || d === 'shop';
   if (!S.day || (!special(S.day) && !days.includes(S.day))) {
     const saved = sessionStorage.getItem(`tp.day.${S.tripId}`);
     const today = fmtDay(new Date());
@@ -458,6 +491,7 @@ function renderDays() {
   el.innerHTML = days.map((d, i) => `<button class="chip ${S.day === d ? 'on' : ''}" data-day="${d}" style="--c:${DAY_COLORS[i % DAY_COLORS.length]}">
       <b>Day ${i + 1}</b><span>${shortDay(d)}</span>${counts[d] ? `<i>${counts[d]}</i>` : ''}</button>`).join('')
     + `<button class="chip inbox ${S.day === 'inbox' ? 'on' : ''}" data-day="inbox" style="--c:#8a94a6"><b>📌 장소함</b><span>날짜 미정</span>${counts.inbox ? `<i>${counts.inbox}</i>` : ''}</button>`
+    + `<button class="chip ${S.day === 'shop' ? 'on' : ''}" data-day="shop" style="--c:#0d9488"><b>🛍 쇼핑</b><span>${[...S.shop.values()].filter((x) => x.done).length}/${S.shop.size} 구매</span>${[...S.shop.values()].filter((x) => !x.done).length ? `<i>${[...S.shop.values()].filter((x) => !x.done).length}</i>` : ''}</button>`
     + `<button class="chip ${S.day === 'notes' ? 'on' : ''}" data-day="notes" style="--c:#475569"><b>📝 메모</b><span>준비물·취향</span>${S.notes.size ? `<i>${S.notes.size}</i>` : ''}</button>`;
   $$('.chip', el).forEach((c) => { c.onclick = () => selectDay(c.dataset.day); });
   const on = $('.chip.on', el);
@@ -479,6 +513,7 @@ function renderPlan() {
   const el = $('#plan');
   if (!S.loaded) return;
   if (S.day === 'notes') { renderNotes(el); return; }
+  if (S.day === 'shop') { renderShop(el); return; }
   const list = itemsOn(S.day);
   const isInbox = S.day === 'inbox';
   const located = list.filter((it) => it.lat != null);
@@ -605,7 +640,7 @@ function setupSwipe() {
     const dx = e.changedTouches[0].clientX - sx;
     const dy = e.changedTouches[0].clientY - sy;
     if (Date.now() - t0 > 600 || Math.abs(dx) < 70 || Math.abs(dy) > 50) return;
-    const all = [...tripDays(), 'inbox', 'notes'];
+    const all = [...tripDays(), 'inbox', 'shop', 'notes'];
     const i = all.indexOf(S.day);
     const next = all[i + (dx < 0 ? 1 : -1)];
     if (next) selectDay(next);
@@ -635,9 +670,17 @@ function openSettings() {
       <button class="btn primary block">저장</button>
       <hr>
       <div class="row between"><span>내 닉네임: <b>${esc(me.name)}</b></span><button type="button" class="btn small" id="rename">변경</button></div>
-      <button type="button" class="btn block" id="share2">초대 링크 공유</button>
+      <button type="button" class="btn block" id="share2">⤴ 초대 링크 공유</button>
       <p class="muted small">링크를 가진 사람은 누구나 보고 수정할 수 있어요. 함께 여행할 사람에게만 공유하세요.</p>
+      <hr>
+      <div><b>화면 모드</b><p class="muted small" style="margin:2px 0 8px">컴퓨터에서도 휴대폰 화면으로 미리 볼 수 있어요.</p>
+        <div class="layout-opts">${[['auto', '자동'], ['mobile', '📱 모바일'], ['desktop', '🖥 데스크톱']].map(([k, l]) => `<button type="button" data-layout="${k}" class="${layoutPref() === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      </div>
+      <a class="btn block ghost" href="#/home">다른 여행 보기 / 새 여행 만들기</a>
     </form>`);
+  $$('[data-layout]', el).forEach((b) => {
+    b.onclick = () => { closeSheet(); setTimeout(() => setLayout(b.dataset.layout), 300); };
+  });
   const f = $('form', el);
   f.onsubmit = async (e) => {
     e.preventDefault();
@@ -705,7 +748,7 @@ function dayOptions(selected) {
     + `<option value="" ${!selected ? 'selected' : ''}>📌 장소함 (날짜 미정)</option>`;
 }
 
-function defaultDay() { return S.day === 'inbox' || S.day === 'notes' ? '' : S.day; }
+function defaultDay() { return ['inbox', 'notes', 'shop'].includes(S.day) ? '' : S.day; }
 
 function itemForm(item, { isNew, memo }) {
   return `<form class="form item-form">
@@ -739,7 +782,7 @@ async function saveNew(data) {
     await DB.addItem(S.tripId, data, me);
     closeAllSheets();
     toast(`'${esc(data.name)}' 추가했어요${dup ? ` <span class="muted">(${dayLabel(dup.day)}에도 있어요)</span>` : ''}`);
-    if (data.day !== (S.day === 'inbox' || S.day === 'notes' ? null : S.day)) selectDay(data.day || 'inbox');
+    if (data.day !== (['inbox', 'notes', 'shop'].includes(S.day) ? null : S.day)) selectDay(data.day || 'inbox');
   } catch (err) {
     console.error(err);
     toast('추가하지 못했어요. 네트워크를 확인해 주세요.');
@@ -993,6 +1036,104 @@ function openNote(id) {
   }
 }
 
+// ------------------------------------------------------------------
+// 쇼핑 목록
+// ------------------------------------------------------------------
+const STORE_SUGGEST = ['돈키호테', '편의점', '세븐일레븐', '칼디', '무인양품', '공항면세점', '드럭스토어', '로프트', '포켓몬 스토어'];
+
+function knownNames() {
+  const set = new Set([me.name, ...S.presence.map((p) => p.name)]);
+  for (const x of S.shop.values()) if (x.who) set.add(x.who);
+  return [...set].filter(Boolean);
+}
+
+function renderShop(el) {
+  const all = [...S.shop.values()];
+  const done = all.filter((x) => x.done).length;
+  const list = all.filter((x) => (S.shopFilter === 'todo' ? !x.done : S.shopFilter === 'done' ? x.done : true))
+    .sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || (a.order || 0) - (b.order || 0));
+  const groups = new Map();
+  for (const x of list) {
+    const k = x.store || '구매처 미정';
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(x);
+  }
+  const keys = [...groups.keys()].sort((a, b) => (a === '구매처 미정') - (b === '구매처 미정'));
+  el.innerHTML = `<div class="day-head"><div><h2 style="--c:#0d9488">🛍 쇼핑 목록</h2>
+      <p class="muted">${all.length ? `${all.length}개 중 ${done}개 구매 완료` : '사고 싶은 걸 같이 모아요'}</p></div></div>
+    ${all.length ? `<div class="progress"><span style="width:${Math.round((done / all.length) * 100)}%"></span></div>` : ''}
+    <form class="shop-add" id="shop-add"><input name="name" maxlength="200" placeholder="살 것 입력 후 추가 (예: 칼디 녹여마시는초코)" autocomplete="off" enterkeyhint="done"><button class="btn primary">추가</button></form>
+    <div class="shop-filter">${[['todo', `살 것 ${all.length - done}`], ['done', `산 것 ${done}`], ['all', `전체 ${all.length}`]].map(([k, l]) => `<button data-f="${k}" class="${S.shopFilter === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    ${list.length ? keys.map((k) => `<section class="shop-group"><h3>${esc(k)}</h3><ul class="shop-list">${groups.get(k).map((x) => `
+      <li class="shop-row ${x.done ? 'done' : ''}" data-id="${x.id}">
+        <button class="shop-check" data-toggle="${x.id}" aria-label="${x.done ? '구매 취소' : '구매 완료'}">${x.done ? '✓' : ''}</button>
+        <button class="shop-main" data-edit="${x.id}"><b>${esc(x.name)}</b>${x.who || x.note ? `<small>${[x.who ? `👤 ${esc(x.who)}` : '', x.note ? esc(x.note) : ''].filter(Boolean).join(' · ')}</small>` : ''}</button>
+      </li>`).join('')}</ul></section>`).join('')
+    : `<div class="empty"><div class="big">🛍</div><p>${S.shopFilter === 'done' ? '아직 산 게 없어요.' : S.shopFilter === 'todo' && all.length ? '다 샀어요! 🎉' : '위 입력칸에 살 것을 적어보세요.'}</p></div>`}
+    <div class="spacer"></div>`;
+  const f = $('#shop-add', el);
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const name = f.name.value.trim();
+    if (!name) return;
+    f.name.value = '';
+    const store = STORE_SUGGEST.find((st) => name.startsWith(st)) || null;
+    try { await DB.addShop(S.tripId, { name, store, who: me.name }, me); } catch { toast('추가하지 못했어요'); }
+    setTimeout(() => $('#shop-add input')?.focus(), 50);
+  };
+  $$('[data-f]', el).forEach((b) => { b.onclick = () => { S.shopFilter = b.dataset.f; renderShop(el); }; });
+  $$('[data-toggle]', el).forEach((b) => {
+    b.onclick = () => {
+      const x = S.shop.get(b.dataset.toggle);
+      if (!x) return;
+      DB.updateShop(S.tripId, x.id, { done: !x.done }, me).catch(() => toast('바꾸지 못했어요'));
+      if (!x.done) toast(`'${esc(x.name)}' 구매 완료!`);
+    };
+  });
+  $$('[data-edit]', el).forEach((b) => { b.onclick = () => openShopItem(b.dataset.edit); });
+}
+
+function openShopItem(id) {
+  const x = id ? S.shop.get(id) : { name: '', store: '', who: me.name, note: '' };
+  if (!x) return;
+  const el = openSheet(`<form class="form">
+      <h2 class="sheet-title">${id ? '쇼핑 항목 편집' : '살 것 추가'}</h2>
+      <label>무엇을<input name="name" maxlength="200" value="${esc(x.name)}" placeholder="예: 아누아 나이아신아마이드 10% 세럼" required></label>
+      <label>어디서<input name="store" maxlength="50" value="${esc(x.store || '')}" placeholder="예: 돈키호테" list="store-list"></label>
+      <datalist id="store-list">${STORE_SUGGEST.map((st) => `<option value="${esc(st)}">`).join('')}</datalist>
+      <label>누가 원해요<input name="who" maxlength="40" value="${esc(x.who || '')}" list="who-list"></label>
+      <datalist id="who-list">${knownNames().map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+      <label>메모<input name="note" maxlength="1000" value="${esc(x.note || '')}" placeholder="수량, 맛, 가격 등"></label>
+      <div class="row form-actions">
+        ${id ? '<button type="button" class="btn danger ghost" data-a="delete">삭제</button>' : ''}
+        <button class="btn primary grow">${id ? '저장' : '추가'}</button>
+      </div>
+    </form>`);
+  const f = $('form', el);
+  if (!id) setTimeout(() => f.name.focus(), 250);
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const data = { name: f.name.value.trim(), store: f.store.value.trim() || null, who: f.who.value.trim() || null, note: f.note.value.trim() || null };
+    if (!data.name) return;
+    try {
+      if (id) await DB.updateShop(S.tripId, id, data, me);
+      else await DB.addShop(S.tripId, data, me);
+      closeSheet();
+    } catch (err) { console.error(err); toast('저장하지 못했어요'); }
+  };
+  const del = $('[data-a=delete]', f);
+  if (del) {
+    del.onclick = async () => {
+      const backup = { name: x.name, store: x.store, who: x.who, note: x.note, done: x.done, order: x.order };
+      try {
+        await DB.removeShop(S.tripId, id);
+        closeSheet();
+        toast(`'${esc(x.name)}' 삭제했어요`, { action: '되돌리기', ms: 6000, onAction: () => DB.addShop(S.tripId, backup, me) });
+      } catch { toast('삭제하지 못했어요'); }
+    };
+  }
+}
+
 function refreshOpenItem(data) {
   if (!openSheetState) return;
   const f = openSheetState.form;
@@ -1019,11 +1160,29 @@ function mapMessage(html) {
   if (o) { o.innerHTML = html; o.hidden = !html; }
 }
 
+function openMapHelp() {
+  openSheet(`<div class="map-help">
+    <h2 class="sheet-title">지도 기능 켜는 방법</h2>
+    <p>배포할 때 <b>요금이 절대 안 나가게 하는 안전장치</b>가 먼저 걸려야 지도가 켜져요. 그게 안 되면 일부러 지도를 꺼둔 상태로 사이트를 올려요.</p>
+    <ol>
+      <li><b>Firebase 콘솔</b>(console.firebase.google.com) 왼쪽 아래가 <b>Blaze</b>인지 확인 → 아니면 업그레이드(카드 연결)</li>
+      <li><b>서비스 계정 역할</b> 확인: console.cloud.google.com → IAM 및 관리자 → <b>IAM</b> → <code>github-deploy@…</code> 줄의 역할에 <b>편집자</b>와 <b>할당량 관리자</b>가 둘 다 있는지 (없으면 연필 아이콘 → 역할 추가)</li>
+      <li><b>GitHub</b> 저장소 → <b>Actions</b> → <b>Deploy to Firebase</b> → <b>Run workflow</b> 다시 실행</li>
+      <li>3~5분 뒤 실행을 눌러 <b>Summary</b>의 노란 경고(⚠️)와 '지도 API 하루 한도' 표를 확인 → 그대로 복사해서 Claude에게 보내면 고쳐줘요</li>
+    </ol>
+    <p class="muted small">지도가 꺼져 있어도 일정·메모·쇼핑 목록·실시간 공유는 모두 정상이에요.</p>
+  </div>`);
+}
+
 async function initMap() {
   if (mapInitStarted) return;
   mapInitStarted = true;
   if (!G.mapsConfigured) {
-    mapMessage('<div class="map-msg">🗺<br>Google Maps API 키가 설정되지 않았어요.<br><small>README의 설정 방법을 확인해 주세요.</small></div>');
+    mapMessage(`<div class="map-msg">🗺 <b>지도 기능이 아직 꺼져 있어요</b><br>
+      <small>일정·메모·쇼핑 목록은 지금도 그대로 쓸 수 있어요.<br>장소마다 '구글지도' 버튼으로 앱에서 볼 수도 있어요.</small><br>
+      <button class="btn small" id="map-help" style="margin-top:10px">사이트 관리자: 켜는 방법 보기</button></div>`);
+    const mh = $('#map-help');
+    if (mh) mh.onclick = openMapHelp;
     return;
   }
   const onAuthFail = () => mapMessage('<div class="map-msg">⚠️ Google Maps API 키 오류<br><small>키 제한(웹사이트 주소)·결제 계정·API 사용 설정을 확인해 주세요.</small></div>');
@@ -1139,6 +1298,11 @@ function showRouteOnMap(encoded, color) {
 }
 function clearRouteOnMap() { routeLine?.setMap(null); routeLine = null; }
 
-window.addEventListener('resize', debounce(() => { if (isDesktop() && $('#trip')) initMap(); }, 300));
+window.addEventListener('resize', debounce(() => {
+  const before = isDesktop();
+  const frameBefore = document.documentElement.classList.contains('frame');
+  applyLayout();
+  if (before !== isDesktop() || frameBefore !== document.documentElement.classList.contains('frame')) route();
+}, 300));
 
 route();

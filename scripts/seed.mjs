@@ -109,6 +109,21 @@ function placeFields(r, it) {
   return f;
 }
 
+// 쇼핑 목록은 기능이 나중에 생겨서, 이미 있는 여행에도 한 번만 넣어줌 (meta/seed 문서로 기록)
+async function seedShopping(tripRef, seed, batch) {
+  const metaRef = tripRef.collection('meta').doc('seed');
+  const meta = (await metaRef.get()).data() || {};
+  if (meta.shopping || !(seed.shopping || []).length) return 0;
+  seed.shopping.forEach((x, i) => {
+    batch.set(tripRef.collection('shopping').doc(), {
+      name: x.name, store: x.store || null, who: x.who || null, note: x.note || null, done: false, order: i + 1,
+      createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), updatedBy: SEED_BY, updatedById: SEED_ID,
+    });
+  });
+  batch.set(metaRef, { shopping: true }, { merge: true });
+  return seed.shopping.length;
+}
+
 // ---------- 메인 ----------
 const dir = path.resolve('seed');
 const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')) : [];
@@ -153,8 +168,9 @@ for (const file of files) {
         updatedBy: SEED_BY, updatedById: SEED_ID,
       });
     });
+    const shopN = await seedShopping(tripRef, seed, batch);
     await batch.commit();
-    summary.push(`| ${seed.title} | 새로 만듦 (일정 ${seed.items.length}개, 위치 찾음 ${resolved}개, 메모 ${(seed.notes || []).length}개) | ${url} |`);
+    summary.push(`| ${seed.title} | 새로 만듦 (일정 ${seed.items.length}개, 위치 찾음 ${resolved}개, 메모 ${(seed.notes || []).length}개, 쇼핑 ${shopN}개) | ${url} |`);
   } else {
     // 아직 아무도 고치지 않은 시드 항목 중 위치가 없는 것만 채움
     let filled = 0;
@@ -171,7 +187,10 @@ for (const file of files) {
         } catch (e) { log(`  ⚠️ ${it.name}: ${e.message}`); }
       }
     }
-    summary.push(`| ${seed.title} | 이미 있음 (사이트 내용 유지${filled ? `, 위치 ${filled}개 새로 채움` : ''}) | ${url} |`);
+    const batch = db.batch();
+    const shopN = await seedShopping(tripRef, seed, batch);
+    if (shopN) await batch.commit();
+    summary.push(`| ${seed.title} | 이미 있음 (사이트 내용 유지${filled ? `, 위치 ${filled}개 새로 채움` : ''}${shopN ? `, 쇼핑 목록 ${shopN}개 추가` : ''}) | ${url} |`);
   }
 }
 

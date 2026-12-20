@@ -127,3 +127,23 @@ export function updateNote(tripId, id, data, me) {
 export function removeNote(tripId, id) {
   return deleteDoc(doc(db, 'trips', tripId, 'notes', id));
 }
+
+// ---------- 쇼핑 목록 ----------
+export function watchShopping(tripId, cb, onErr) {
+  return onSnapshot(collection(db, 'trips', tripId, 'shopping'), cb, onErr);
+}
+export function addShop(tripId, data, me) {
+  return addDoc(collection(db, 'trips', tripId, 'shopping'), clean({
+    name: data.name, store: data.store || null, who: data.who || null, note: data.note || null,
+    done: !!data.done, order: data.order ?? Date.now(),
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: me.name, updatedById: me.id,
+  }));
+}
+export function updateShop(tripId, id, data, me) {
+  return updateDoc(doc(db, 'trips', tripId, 'shopping', id), {
+    ...data, updatedAt: serverTimestamp(), updatedBy: me.name, updatedById: me.id,
+  });
+}
+export function removeShop(tripId, id) {
+  return deleteDoc(doc(db, 'trips', tripId, 'shopping', id));
+}

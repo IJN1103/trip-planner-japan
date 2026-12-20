@@ -70,6 +70,21 @@ service cloud.firestore {
         allow delete: if true;
       }
 
+      // 쇼핑 목록
+      match /shopping/{shopId} {
+        allow read: if true;
+        allow create, update: if request.resource.data.keys().hasOnly(['name', 'store', 'who', 'note', 'done', 'order', 'createdAt', 'updatedAt', 'updatedBy', 'updatedById'])
+          && isStr(request.resource.data.name, 200) && request.resource.data.name.size() > 0
+          && optStr(request.resource.data, 'store', 50)
+          && optStr(request.resource.data, 'who', 40)
+          && optStr(request.resource.data, 'note', 1000)
+          && (!('done' in request.resource.data) || request.resource.data.done is bool)
+          && optNum(request.resource.data, 'order')
+          && optStr(request.resource.data, 'updatedBy', 40)
+          && optStr(request.resource.data, 'updatedById', 40);
+        allow delete: if true;
+      }
+
       match /presence/{clientId} {
         allow read: if true;
         allow write: if request.resource == null
