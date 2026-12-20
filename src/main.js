@@ -894,7 +894,17 @@ function searchBias() {
 
 function openSearch({ onPick, initial = '', title = '' } = {}) {
   const el = openSheet(`<div class="search">${title ? `<h2 class="sheet-title">${esc(title)}</h2>` : ''}
-      <div class="search-bar gstyle"><span>🔍</span><input id="q" type="search" placeholder="${FREE ? '장소 검색 (한국어·English·日本語)' : '장소, 맛집, 호텔 검색'}" autocomplete="off" enterkeyhint="search"></div>
+      <div class="search-bar gstyle"><span>🔍</span><input id="q" type="search" placeholder="${FREE ? '장소 검색 또는 구글지도 링크 붙여넣기' : '장소, 맛집, 호텔 검색'}" autocomplete="off" enterkeyhint="search"></div>
+      ${FREE ? `<div class="glink-tools">
+        <button type="button" class="btn small" id="paste-link">📋 구글지도 링크 붙여넣기</button>
+        <a class="btn small" id="gsearch" target="_blank" rel="noopener">🔎 구글지도에서 찾기 ↗</a>
+      </div>
+      <details class="glink-help"><summary>구글지도에서 찾은 장소를 그대로 연결하는 방법</summary>
+        <ol><li>위 <b>🔎 구글지도에서 찾기</b>를 눌러 구글지도에서 장소를 찾아요.</li>
+        <li><b>휴대폰:</b> 장소 화면의 <b>공유</b> → <b>복사</b> (이름·주소가 같이 복사되면 더 정확해요)<br><b>컴퓨터:</b> 장소를 연 상태에서 <b>주소창의 링크</b>를 복사</li>
+        <li>돌아와서 <b>📋 구글지도 링크 붙여넣기</b>를 누르거나 검색칸에 붙여넣어요.</li></ol>
+        <p class="muted small">컴퓨터 주소창 링크에는 정확한 좌표가 들어 있어요. 휴대폰 공유용 짧은 링크는 이름·주소로 위치를 찾고, 구글 평점·리뷰 버튼은 그 구글 장소로 정확히 열려요.</p>
+      </details>` : ''}
       ${FREE ? `<div class="mchips in-sheet">${F.CATS.map(([k, ico, label]) => `<button data-cat="${k}">${ico} ${label}</button>`).join('')}</div>` : ''}
       <ul class="results" id="results"></ul>
       ${onPick ? '' : '<button class="btn block ghost" id="memo-only">✎ 장소 없이 일정/메모만 추가</button>'}
@@ -925,12 +935,14 @@ function openSearch({ onPick, initial = '', title = '' } = {}) {
     else results.innerHTML = '';
   };
   const run = debounce(async (text, full) => {
+    if (FREE && F.hasGoogleLink(q.value)) return; // 링크 카드를 보여주는 중
     const my = ++seq;
     if (text.length < 2) { if (!text) showRecent(); return; }
     results.innerHTML = '<li class="muted pad">검색 중…</li>';
     try {
       let list;
       if (FREE) list = await F.search(text, searchBias(), { full });
+      if (FREE && F.hasGoogleLink(q.value)) return;
       else {
         list = full ? await G.textSearch(text, searchBias()) : await G.autocomplete(text, searchBias());
         if (!list.length && !full) list = await G.textSearch(text, searchBias());
@@ -943,8 +955,87 @@ function openSearch({ onPick, initial = '', title = '' } = {}) {
       results.innerHTML = `<li class="error pad">검색 실패: ${esc(err.message)}</li>`;
     }
   }, 400);
-  q.oninput = () => run(q.value.trim(), false);
-  q.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); run(q.value.trim(), true); q.blur(); } };
+  const gs = $('#gsearch', el);
+  const updateGs = () => {
+    if (!gs) return;
+    const c = searchBias();
+    const text = (F.hasGoogleLink(q.value) ? '' : q.value.trim()) || initial || '';
+    gs.href = c ? `https://www.google.com/maps/search/${encodeURIComponent(text)}/@${c.lat},${c.lng},14z?hl=ko` : `https://www.google.com/maps/search/${encodeURIComponent(text)}?hl=ko`;
+  };
+  updateGs();
+  // 구글지도 링크를 붙여넣으면 그 장소로
+  const handleLink = async (text) => {
+    const info = FREE ? F.parseGoogleLink(text) : null;
+    if (!info) return false;
+    return showLink(info);
+  };
+  const showLink = async (info) => {
+    const my = ++seq;
+    results.innerHTML = '<li class="muted pad">🔗 구글지도 링크 확인 중…</li>';
+    const p = await F.resolveGoogleLink(info, searchBias());
+    if (my !== seq) return true;
+    if (p.name === '구글지도 장소') p.name = '';
+    const prec = {
+      exact: '✅ 링크에 들어 있는 <b>정확한 위치</b>로 연결돼요.',
+      approx: '📍 짧은 공유 링크라 <b>이름·주소로 찾은 대략적인 위치</b>예요. 지도 핀은 근처에 찍히고, 구글 평점·리뷰 버튼은 이 구글 장소로 정확히 열려요.',
+      none: p.name ? '⚠️ 위치는 찾지 못했어요. 지도 핀 없이 <b>구글지도 링크만</b> 연결돼요. 이름을 영어·일본어로 바꿔서 다시 찾아볼 수 있어요.'
+        : '⚠️ 짧은 링크만으로는 장소 이름을 알 수 없어요. 아래에 <b>장소 이름을 적고</b> "위치 다시 찾기"를 눌러주세요. (구글지도 공유 글을 통째로 붙여넣으면 이름·주소가 같이 들어와요)',
+    }[p.precision];
+    results.innerHTML = `<li class="glink-card">
+      <div class="gl-head">🔗 구글지도 링크에서 가져온 장소</div>
+      <label class="gl-name">장소 이름<input id="gl-name" maxlength="100" value="${esc(p.name)}" placeholder="예: 이치란 시부야"></label>
+      ${p.address ? `<div class="muted small">${esc(p.address)}</div>` : ''}
+      <p class="gl-prec ${p.precision}">${prec}</p>
+      ${p.lat != null ? `<div class="gembed"><iframe loading="lazy" src="${F.placeEmbedUrl(p)}" referrerpolicy="no-referrer-when-downgrade" title="구글지도 미리보기"></iframe></div>` : ''}
+      ${p.precision !== 'exact' ? '<button class="btn small block" id="gl-find">🔍 위 이름으로 위치 다시 찾기</button>' : ''}
+      <button class="btn primary block" id="gl-use">${onPick ? '이 장소로 연결' : '이 장소 선택'}</button>
+      <a class="btn block ghost" href="${esc(p.mapsUrl)}" target="_blank" rel="noopener">구글지도에서 확인 ↗</a>
+    </li>`;
+    const gf = $('#gl-find', results);
+    if (gf) {
+      gf.onclick = () => {
+        const nm = $('#gl-name', results).value.trim();
+        if (!nm || nm === '구글지도 장소') { toast('장소 이름을 먼저 적어주세요'); $('#gl-name', results).focus(); return; }
+        showLink({ ...info, name: nm, address: null, lat: null, lng: null });
+      };
+    }
+    $('#gl-use', results).onclick = () => {
+      const nm = $('#gl-name', results).value.trim();
+      if (!nm) { toast('장소 이름을 적어주세요'); $('#gl-name', results).focus(); return; }
+      p.name = nm; p.main = nm;
+      pick(p);
+    };
+    return true;
+  };
+  // 검색칸은 줄바꿈을 지워버려서, 붙여넣는 순간의 원본(이름·주소·링크 여러 줄)을 따로 읽음
+  q.addEventListener('paste', (e) => {
+    const t = e.clipboardData?.getData('text');
+    if (!FREE || !t || !F.hasGoogleLink(t)) return;
+    e.preventDefault();
+    q.value = t.replace(/\s+/g, ' ').trim();
+    updateGs();
+    handleLink(t);
+  });
+  q.oninput = async () => {
+    updateGs();
+    if (await handleLink(q.value)) return;
+    run(q.value.trim(), false);
+  };
+  q.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); if (!(FREE && F.hasGoogleLink(q.value))) run(q.value.trim(), true); q.blur(); } };
+  const pl = $('#paste-link', el);
+  if (pl) {
+    pl.onclick = async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (!F.hasGoogleLink(text)) { toast('복사한 내용에 구글지도 링크가 없어요. 구글지도에서 공유 → 복사를 먼저 해주세요.', { ms: 4500 }); return; }
+        q.value = text.trim();
+        handleLink(text);
+      } catch {
+        q.focus();
+        toast('검색칸을 길게 눌러(컴퓨터는 Ctrl+V) 붙여넣기 해주세요', { ms: 4000 });
+      }
+    };
+  }
   if (FREE) {
     $$('.mchips.in-sheet button', el).forEach((b) => {
       b.onclick = async () => {
@@ -963,7 +1054,7 @@ function openSearch({ onPick, initial = '', title = '' } = {}) {
     });
   }
   if (!onPick) $('#memo-only', el).onclick = () => openMemo();
-  if (initial) { q.value = initial; run(initial, true); } else showRecent();
+  if (initial && FREE && F.hasGoogleLink(initial)) { q.value = initial; handleLink(initial); } else if (initial) { q.value = initial; run(initial, true); } else showRecent();
 }
 
 function dayOptions(selected) {
@@ -1132,7 +1223,7 @@ function openPlaceFree(p) {
     e.preventDefault();
     const d = readForm(f);
     if (!d.name) return;
-    saveNew({ ...d, address: p.address || null, lat: p.lat, lng: p.lng, category: p.category || null, mapsUrl: F.googlePlaceUrl({ ...p, name: d.name }) });
+    saveNew({ ...d, address: p.address || null, lat: p.lat, lng: p.lng, category: p.category || null, mapsUrl: p.mapsUrl || F.googlePlaceUrl({ ...p, name: d.name }) });
   };
 }
 
@@ -1218,7 +1309,7 @@ async function linkPlace(id, placeId) {
     const p = FREE ? placeId : await G.placeDetails(placeId);
     if (FREE) {
       p.placeId = null; p.rating = null; p.userRatingCount = null;
-      p.mapsUrl = F.googlePlaceUrl({ ...p, name: S.items.get(id)?.name || p.name });
+      p.mapsUrl = p.mapsUrl || F.googlePlaceUrl({ ...p, name: S.items.get(id)?.name || p.name });
     }
     const cur = S.items.get(id);
     const autoNote = "📍 위치는 이름으로 자동 검색했어요. 다르면 '장소 바꾸기'를 눌러주세요.";
@@ -1563,7 +1654,7 @@ function choosePlace({ thing, initial, current }, onChosen) {
     onPick: async (target) => {
       try {
         const p = FREE ? target : await G.placeDetails(target);
-        const mapsUrl = FREE ? F.googlePlaceUrl(p) : (p.mapsUrl || null);
+        const mapsUrl = p.mapsUrl || (FREE ? F.googlePlaceUrl(p) : null);
         onChosen({ placeName: (p.name || '').slice(0, 200), placeId: FREE ? null : (p.placeId || null), placeAddress: p.address || null, lat: p.lat ?? null, lng: p.lng ?? null, mapsUrl, itemId: null }, { fromSearch: true, place: p });
       } catch (err) { toast(`장소를 불러오지 못했어요: ${esc(err.message)}`); }
     },
@@ -1960,6 +2051,7 @@ function clearHits() { hitMarkers.forEach((m) => m.remove()); hitMarkers = []; }
 
 function selectPlace(p, { fly = true } = {}) {
   if (!map) return;
+  if (p.lat == null) { closeMapPanel(); openPlaceFree(p); return; }
   F.addRecent(p);
   closeMapPanel();
   const q = $('#mq');
@@ -1986,7 +2078,7 @@ function showPlaceCard(p) {
     ${existing.length ? `<p class="pcard-info">이미 일정에 있어요: ${existing.map((i) => `<button class="link" data-open="${i.id}">${dayLabel(i.day)}${i.time ? ` ${esc(i.time)}` : ''}</button>`).join(', ')}</p>` : ''}
     <div class="pcard-actions">
       <button class="btn primary" data-a="add">＋ 일정에 추가</button>
-      <a class="btn" href="${esc(F.googlePlaceUrl(p))}" target="_blank" rel="noopener">⭐ 평점·리뷰</a>
+      <a class="btn" href="${esc(p.mapsUrl || F.googlePlaceUrl(p))}" target="_blank" rel="noopener">⭐ 평점·리뷰</a>
       <a class="btn" href="${esc(G.directionsLink(null, p, 'TRANSIT'))}" target="_blank" rel="noopener">🚇 길찾기</a>
     </div>`;
   card.hidden = false;
@@ -2052,9 +2144,33 @@ function setupMapSearch() {
     }
   }, 450);
   q.addEventListener('focus', () => { if (!q.value.trim()) showRecents(); else run(q.value.trim(), false); });
-  q.addEventListener('input', () => { $('#mq-clear').hidden = !q.value; run(q.value.trim(), false); });
+  const tryLink = async (text) => {
+    const info = F.parseGoogleLink(text);
+    if (!info) return false;
+    ++seq;
+    openMapPanel('<p class="rempty">🔗 구글지도 링크 확인 중…</p>');
+    const p = await F.resolveGoogleLink(info, searchBias());
+    q.value = p.name;
+    if (p.lat == null) { closeMapPanel(); toast('위치를 찾지 못해서 구글지도 링크만 연결돼요'); openPlaceFree(p); return true; }
+    if (p.precision === 'approx') toast('짧은 공유 링크라 이름·주소로 찾은 대략적인 위치예요. ⭐ 버튼은 정확한 구글 장소로 열려요.', { ms: 5000 });
+    selectPlace(p);
+    return true;
+  };
+  q.addEventListener('paste', (e) => {
+    const t = e.clipboardData?.getData('text');
+    if (!t || !F.hasGoogleLink(t)) return;
+    e.preventDefault();
+    q.value = t.replace(/\s+/g, ' ').trim();
+    $('#mq-clear').hidden = false;
+    tryLink(t);
+  });
+  q.addEventListener('input', async () => {
+    $('#mq-clear').hidden = !q.value;
+    if (await tryLink(q.value)) return;
+    run(q.value.trim(), false);
+  });
   q.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); run(q.value.trim(), true); }
+    if (e.key === 'Enter') { e.preventDefault(); if (!F.hasGoogleLink(q.value)) run(q.value.trim(), true); }
     if (e.key === 'Escape') { closeMapPanel(); q.blur(); }
   });
   $('#mq-clear').onclick = () => { q.value = ''; $('#mq-clear').hidden = true; $('#pcard').hidden = true; selMarker?.remove(); selMarker = null; q.focus(); showRecents(); };
@@ -2070,7 +2186,7 @@ function mapSearchMarkup() {
   return `<div class="msearch" id="msearch">
       <div class="msearch-bar">
         <span class="msearch-ico">🔍</span>
-        <input id="mq" type="search" placeholder="장소 검색 (한국어·English·日本語)" autocomplete="off" enterkeyhint="search">
+        <input id="mq" type="search" placeholder="장소 검색 또는 구글지도 링크 붙여넣기" autocomplete="off" enterkeyhint="search">
         <button id="mq-clear" aria-label="지우기" hidden>✕</button>
         <button id="mq-go" class="msearch-go" aria-label="검색">검색</button>
       </div>

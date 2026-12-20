@@ -494,3 +494,18 @@ html:not(.desk) .trip.free.view-map .fab { display: none; }
 .update-bar span { flex: 1; line-height: 1.4; }
 .update-bar .btn { flex: none; }
 .update-x { flex: none; border: 0; background: none; color: #cbd5e1; width: 30px; height: 30px; border-radius: 50%; cursor: pointer; }
+
+/* ---------- 구글지도 링크 붙여넣기 ---------- */
+.glink-tools { display: flex; gap: 8px; margin-top: 10px; }
+.glink-tools .btn { flex: 1; justify-content: center; text-align: center; font-size: 13px; white-space: nowrap; }
+.glink-help { margin: 8px 2px 0; font-size: 13px; color: #475569; }
+.glink-help summary { cursor: pointer; color: #1a73e8; font-weight: 600; }
+.glink-help ol { padding-left: 18px; margin: 8px 0; line-height: 1.55; }
+.glink-card { list-style: none; border: 1px solid #dbeafe; background: #f8fbff; border-radius: 14px; padding: 14px; margin: 6px 0; display: flex; flex-direction: column; gap: 8px; }
+.gl-head { font-weight: 700; color: #1d4ed8; font-size: 13.5px; }
+.gl-name { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; font-weight: 600; color: #475569; }
+.gl-name input { font-size: 16px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; }
+.gl-prec { margin: 0; font-size: 13px; line-height: 1.5; padding: 8px 10px; border-radius: 10px; }
+.gl-prec.exact { background: #ecfdf5; color: #047857; }
+.gl-prec.approx { background: #fffbeb; color: #92400e; }
+.gl-prec.none { background: #fef2f2; color: #b91c1c; }

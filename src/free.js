@@ -206,8 +206,97 @@ export function distance(a, b) {
 // ---------- 최근 검색 ----------
 export function recents() { try { return JSON.parse(localStorage.getItem('tp.recentPlaces') || '[]'); } catch { return []; } }
 export function addRecent(p) {
-  const slim = { id: p.id, placeId: p.id, name: p.name, main: p.name, address: p.address || '', secondary: p.address || '', lat: p.lat, lng: p.lng, category: p.category || null, icon: p.icon || '📍' };
+  const slim = { id: p.id, placeId: p.id, name: p.name, main: p.name, address: p.address || '', secondary: p.address || '', lat: p.lat, lng: p.lng, category: p.category || null, icon: p.icon || '📍', mapsUrl: p.mapsUrl || null };
   const list = [slim, ...recents().filter((r) => r.id !== p.id)].slice(0, 8);
   localStorage.setItem('tp.recentPlaces', JSON.stringify(list));
 }
 export function clearRecents() { localStorage.removeItem('tp.recentPlaces'); }
+
+// ---------- 구글지도 링크 붙여넣기 ----------
+const GURL = /https?:\/\/(?:(?:www\.|maps\.)?google\.[a-z.]+\/maps[^\s]*|maps\.google\.[a-z.]+\/[^\s]*|maps\.app\.goo\.gl\/[^\s]+|goo\.gl\/maps\/[^\s]+)/i;
+
+/** 텍스트 안에 구글지도 링크가 있는지 */
+export function hasGoogleLink(text) { return GURL.test(String(text || '')); }
+
+/**
+ * 구글지도 링크(또는 앱의 '공유' 글: 이름·주소·링크)를 읽어 이름·좌표를 꺼냄.
+ * 컴퓨터 주소창의 긴 링크에는 정확한 좌표가 들어 있고, 휴대폰 공유용 짧은 링크(maps.app.goo.gl)는
+ * 브라우저에서 열어볼 수 없어서 함께 붙여넣은 이름·주소로 위치를 찾음.
+ */
+export function parseGoogleLink(text) {
+  const raw = String(text || '');
+  const m = raw.match(GURL);
+  if (!m) return null;
+  const url = m[0].replace(/[)\]>"'。、,]+$/, '');
+  const out = { url, short: /goo\.gl/i.test(url), name: null, lat: null, lng: null, address: null, cid: null };
+  let u = null;
+  try { u = new URL(url); } catch { /* 이상한 링크 */ }
+  if (u) {
+    let path = u.pathname;
+    try { path = decodeURIComponent(path.replace(/\+/g, ' ')); } catch { /* ignore */ }
+    const pm = path.match(/\/maps\/(?:place|search)\/([^/@]+)/);
+    if (pm) out.name = pm[1].trim();
+    const ds = url.match(/!3d-?\d+(?:\.\d+)?!4d-?\d+(?:\.\d+)?/g);
+    if (ds) {
+      const last = ds[ds.length - 1].match(/!3d(-?[\d.]+)!4d(-?[\d.]+)/);
+      out.lat = +last[1]; out.lng = +last[2];
+    } else {
+      const at = url.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+      if (at) { out.lat = +at[1]; out.lng = +at[2]; }
+    }
+    for (const k of ['q', 'query', 'destination', 'daddr', 'll']) {
+      const v = u.searchParams.get(k);
+      if (!v) continue;
+      const c = v.match(/^\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*$/);
+      if (c) { if (out.lat == null) { out.lat = +c[1]; out.lng = +c[2]; } } else if (!out.name && k !== 'll' && !/^place_id:/.test(v)) out.name = v.trim();
+    }
+    const f = url.match(/!1s(0x[0-9a-f]+):(0x[0-9a-f]+)/i) || url.match(/[?&]ftid=(0x[0-9a-f]+):(0x[0-9a-f]+)/i);
+    try { if (f) out.cid = BigInt(f[2]).toString(); } catch { /* ignore */ }
+    const cid = u.searchParams.get('cid');
+    if (cid && /^\d+$/.test(cid)) out.cid = cid;
+  }
+  // 공유 글: "장소 이름\n주소\n링크" 형태
+  const lines = raw.replace(GURL, '\n').split(/\n/).map((s) => s.trim()).filter(Boolean);
+  if (lines.length) {
+    if (!out.name) out.name = lines[0];
+    const rest = lines.filter((l) => l !== out.name);
+    if (rest.length) out.address = rest[0];
+  }
+  if (out.name) out.name = out.name.slice(0, 100);
+  if (out.lat != null && (Math.abs(out.lat) > 90 || Math.abs(out.lng) > 180)) { out.lat = null; out.lng = null; }
+  out.mapsUrl = url.length <= 500 ? url
+    : out.cid ? `https://maps.google.com/?cid=${out.cid}`
+      : out.lat != null ? `https://www.google.com/maps/search/${encodeURIComponent(out.name || '')}/@${out.lat},${out.lng},17z`
+        : url.slice(0, 500);
+  return out;
+}
+
+/** 링크 정보를 장소로: 좌표가 없으면 주소 → 이름 순으로 찾아서 대략적인 위치를 넣음 */
+export async function resolveGoogleLink(info, bias) {
+  let { name, lat, lng, address } = info;
+  let precision = lat != null ? 'exact' : 'none';
+  let category = null;
+  let icon = '📍';
+  if (lat == null) {
+    const tries = [...new Set([address, name && address ? `${name} ${address}` : null, name].filter(Boolean))];
+    for (const q of tries) {
+      const list = await search(q, bias, { full: true }).catch(() => []);
+      const hit = list.find((p) => !bias || distance(bias, p) < 150000);
+      if (hit) {
+        lat = hit.lat; lng = hit.lng;
+        precision = 'approx';
+        if (!name) name = hit.name;
+        category = hit.category; icon = hit.icon || icon;
+        break;
+      }
+    }
+  }
+  if (!name && lat != null) {
+    try { const r = await reverse(lat, lng); name = r.name; address = address || r.address; category = r.category; icon = r.icon; } catch { /* ignore */ }
+  }
+  const id = `g${info.cid || info.url}`.slice(0, 300);
+  return keep({
+    id, placeId: id, name: name || '구글지도 장소', main: name || '구글지도 장소', address: address || '', secondary: address || '',
+    lat: lat ?? null, lng: lng ?? null, category, icon, mapsUrl: info.mapsUrl, precision, fromLink: true,
+  });
+}
